@@ -1,0 +1,257 @@
+"""Database models. Secrets (OTP seeds, LDAP bind passwords, RADIUS secrets) are stored encrypted."""
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# Credential types, mirroring the VIP credential families
+CRED_TOTP = "totp"  # authenticator app (software token)
+CRED_HARDWARE = "hardware"  # OATH HOTP/TOTP key fob / card
+CRED_SMS = "sms"
+CRED_VOICE = "voice"
+CRED_PUSH = "push"  # OpenMFA Authenticator (PWA) with signed approvals
+CRED_BACKUP = "backup_codes"
+CRED_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP]
+
+ROLES = ["superadmin", "admin", "helpdesk", "auditor"]
+
+
+class Policy(Base):
+    __tablename__ = "policies"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str] = mapped_column(String(500), default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    allowed_methods: Mapped[list] = mapped_column(JSON, default=lambda: [CRED_TOTP, CRED_HARDWARE, CRED_PUSH, CRED_SMS, CRED_VOICE, CRED_BACKUP])
+    # first factor: "directory" (LDAP/AD or local password) or "none" (OTP-only, first factor done elsewhere)
+    first_factor: Mapped[str] = mapped_column(String(20), default="directory")
+    # RADIUS second-factor mode: "challenge" (Access-Challenge), "append" (password+code), "both"
+    radius_mode: Mapped[str] = mapped_column(String(20), default="both")
+    auto_push: Mapped[bool] = mapped_column(Boolean, default=False)  # send push immediately if user has one
+    push_timeout: Mapped[int] = mapped_column(Integer, default=25)
+    # What to do with valid users who have no credential: "reject" | "allow" (grace) | "allow_until"
+    no_credential_action: Mapped[str] = mapped_column(String(20), default="reject")
+    grace_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    lockout_threshold: Mapped[int] = mapped_column(Integer, default=5)
+    lockout_minutes: Mapped[int] = mapped_column(Integer, default=15)  # 0 = until unlocked by help desk
+    allow_self_enroll: Mapped[bool] = mapped_column(Boolean, default=True)
+    max_credentials: Mapped[int] = mapped_column(Integer, default=5)
+    remember_device_days: Mapped[int] = mapped_column(Integer, default=0)  # portal only
+    temp_code_max_hours: Mapped[int] = mapped_column(Integer, default=24)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Group(Base):
+    __tablename__ = "groups"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str] = mapped_column(String(500), default="")
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
+    ldap_group_dn: Mapped[str] = mapped_column(String(500), default="")
+
+
+class Directory(Base):
+    __tablename__ = "directories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    kind: Mapped[str] = mapped_column(String(20), default="ad")  # ad | ldap
+    url: Mapped[str] = mapped_column(String(300))  # ldaps://dc1.corp.local:636
+    start_tls: Mapped[bool] = mapped_column(Boolean, default=False)
+    verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    bind_dn: Mapped[str] = mapped_column(String(300), default="")
+    bind_password_enc: Mapped[str] = mapped_column(Text, default="")
+    base_dn: Mapped[str] = mapped_column(String(300))
+    user_filter: Mapped[str] = mapped_column(String(500), default="(&(objectClass=user)(sAMAccountName={username}))")
+    sync_filter: Mapped[str] = mapped_column(String(500), default="(&(objectClass=user)(objectCategory=person))")
+    username_attr: Mapped[str] = mapped_column(String(50), default="sAMAccountName")
+    email_attr: Mapped[str] = mapped_column(String(50), default="mail")
+    phone_attr: Mapped[str] = mapped_column(String(50), default="mobile")
+    display_attr: Mapped[str] = mapped_column(String(50), default="displayName")
+    required_group_dn: Mapped[str] = mapped_column(String(500), default="")
+    auto_provision: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=10)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_sync_result: Mapped[str] = mapped_column(String(500), default="")
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(150), unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), default="")
+    display_name: Mapped[str] = mapped_column(String(255), default="")
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    source: Mapped[str] = mapped_column(String(20), default="local")  # local | directory
+    directory_id: Mapped[int | None] = mapped_column(ForeignKey("directories.id"), nullable=True)
+    password_hash: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | disabled
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id"), nullable=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_auth_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+
+    credentials: Mapped[list["Credential"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    group: Mapped[Group | None] = relationship()
+
+
+class Credential(Base):
+    __tablename__ = "credentials"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # user_id NULL = unassigned hardware token in inventory
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    type: Mapped[str] = mapped_column(String(20))
+    serial: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # VIP-style credential ID
+    name: Mapped[str] = mapped_column(String(100), default="")
+    status: Mapped[str] = mapped_column(String(20), default="active")  # pending | active | disabled
+    secret_enc: Mapped[str] = mapped_column(Text, default="")
+    algorithm: Mapped[str] = mapped_column(String(10), default="SHA1")
+    digits: Mapped[int] = mapped_column(Integer, default=6)
+    period: Mapped[int] = mapped_column(Integer, default=30)  # 0 = HOTP (event based)
+    counter: Mapped[int] = mapped_column(Integer, default=0)  # HOTP next counter / TOTP last used step
+    drift: Mapped[int] = mapped_column(Integer, default=0)  # TOTP drift in steps (hardware resync)
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # push pubkey, backup code hashes, etc
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User | None] = relationship(back_populates="credentials")
+
+
+class TempCode(Base):
+    """Temporary security code issued by the help desk (VIP 'temporary security code')."""
+
+    __tablename__ = "temp_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    uses_remaining: Mapped[int] = mapped_column(Integer, default=1)
+    issued_by: Mapped[str] = mapped_column(String(150))
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class OtpChallenge(Base):
+    """Out-of-band one-time code sent by SMS / voice / email."""
+
+    __tablename__ = "otp_challenges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    credential_id: Mapped[int | None] = mapped_column(ForeignKey("credentials.id", ondelete="CASCADE"), nullable=True)
+    code_hash: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PushRequest(Base):
+    __tablename__ = "push_requests"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|denied|expired
+    context: Mapped[dict] = mapped_column(JSON, default=dict)
+    responded_credential_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class RadiusState(Base):
+    """Server-side state for RADIUS Access-Challenge round trips."""
+
+    __tablename__ = "radius_states"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    client_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RadiusClient(Base):
+    __tablename__ = "radius_clients"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)  # shortname
+    address: Mapped[str] = mapped_column(String(100))  # IP or CIDR
+    secret_enc: Mapped[str] = mapped_column(Text)
+    nas_type: Mapped[str] = mapped_column(String(50), default="other")
+    description: Mapped[str] = mapped_column(String(300), default="")
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class StaffUser(Base):
+    __tablename__ = "staff_users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(150), unique=True)
+    display_name: Mapped[str] = mapped_column(String(255), default="")
+    email: Mapped[str] = mapped_column(String(255), default="")
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20), default="helpdesk")
+    totp_secret_enc: Mapped[str] = mapped_column(Text, default="")
+    mfa_enrolled: Mapped[bool] = mapped_column(Boolean, default=False)
+    totp_last_step: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ApiKey(Base):
+    __tablename__ = "api_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    prefix: Mapped[str] = mapped_column(String(16), index=True)
+    key_hash: Mapped[str] = mapped_column(String(128))
+    scopes: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["auth", "users:read"]
+    created_by: Mapped[str] = mapped_column(String(150))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Setting(Base):
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class EnrollmentToken(Base):
+    __tablename__ = "enrollment_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    purpose: Mapped[str] = mapped_column(String(20))  # invite | push_pair
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    category: Mapped[str] = mapped_column(String(20), index=True)  # auth | admin | helpdesk | portal | system
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    result: Mapped[str] = mapped_column(String(20), default="success")  # success | failure | info
+    actor: Mapped[str] = mapped_column(String(150), default="")
+    actor_type: Mapped[str] = mapped_column(String(20), default="system")  # user|staff|radius|api|system
+    username: Mapped[str] = mapped_column(String(150), default="", index=True)  # subject user
+    method: Mapped[str] = mapped_column(String(20), default="")
+    source_ip: Mapped[str] = mapped_column(String(64), default="")
+    client: Mapped[str] = mapped_column(String(100), default="")  # RADIUS client / app
+    detail: Mapped[str] = mapped_column(String(1000), default="")

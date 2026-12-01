@@ -1,0 +1,163 @@
+"""LDAP / Active Directory integration (first-factor validation, lookup and user sync)."""
+import logging
+import ssl
+
+from ldap3 import ALL_ATTRIBUTES, NONE, SUBTREE, Connection, Server, Tls
+from ldap3.core.exceptions import LDAPException
+from ldap3.utils.conv import escape_filter_chars
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..security import decrypt
+
+log = logging.getLogger("openmfa.directory")
+
+
+class DirectoryError(Exception):
+    pass
+
+
+def _server(d: m.Directory) -> Server:
+    tls = Tls(validate=ssl.CERT_REQUIRED if d.verify_tls else ssl.CERT_NONE)
+    return Server(d.url, use_ssl=d.url.lower().startswith("ldaps://"), tls=tls, get_info=NONE, connect_timeout=5)
+
+
+def _bind(d: m.Directory, dn: str | None = None, pw: str | None = None) -> Connection:
+    conn = Connection(
+        _server(d),
+        user=dn if dn is not None else (d.bind_dn or None),
+        password=pw if pw is not None else (decrypt(d.bind_password_enc) or None),
+        receive_timeout=10,
+        raise_exceptions=False,
+    )
+    if d.start_tls and not d.url.lower().startswith("ldaps://"):
+        conn.open()
+        conn.start_tls()
+    if not conn.bind():
+        raise DirectoryError(f"bind failed: {conn.result.get('description')}")
+    return conn
+
+
+def _attrs(d: m.Directory, entry) -> dict:
+    a = entry.entry_attributes_as_dict
+
+    def first(name):
+        v = a.get(name) or []
+        return str(v[0]) if v else ""
+
+    return {
+        "dn": entry.entry_dn,
+        "username": first(d.username_attr),
+        "email": first(d.email_attr),
+        "phone": first(d.phone_attr),
+        "display_name": first(d.display_attr),
+        "groups": [str(g) for g in a.get("memberOf", [])],
+        "disabled": _ad_disabled(first("userAccountControl")),
+    }
+
+
+def _ad_disabled(uac: str) -> bool:
+    try:
+        return bool(int(uac) & 2)
+    except ValueError:
+        return False
+
+
+def _search_user(conn: Connection, d: m.Directory, username: str) -> dict | None:
+    flt = d.user_filter.replace("{username}", escape_filter_chars(username))
+    conn.search(d.base_dn, flt, SUBTREE, attributes=ALL_ATTRIBUTES, size_limit=2)
+    if len(conn.entries) != 1:
+        return None
+    return _attrs(d, conn.entries[0])
+
+
+def lookup(d: m.Directory, username: str) -> dict | None:
+    try:
+        conn = _bind(d)
+        try:
+            return _search_user(conn, d, username)
+        finally:
+            conn.unbind()
+    except (LDAPException, DirectoryError) as e:
+        log.error("directory %s lookup failed: %s", d.name, e)
+        return None
+
+
+def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
+    """Validate the user's directory password. Returns attributes on success."""
+    if not password:
+        return None
+    info = lookup(d, username)
+    if not info or info["disabled"]:
+        return None
+    if d.required_group_dn and d.required_group_dn.lower() not in [g.lower() for g in info["groups"]]:
+        return None
+    try:
+        conn = _bind(d, info["dn"], password)
+        conn.unbind()
+        return info
+    except (LDAPException, DirectoryError):
+        return None
+
+
+def test(d: m.Directory, username: str = "") -> dict:
+    try:
+        conn = _bind(d)
+        res = {"ok": True, "message": "Service account bind succeeded."}
+        if username:
+            u = _search_user(conn, d, username)
+            res["user"] = u
+            res["message"] += " User found." if u else " User NOT found with the user filter."
+        conn.unbind()
+        return res
+    except (LDAPException, DirectoryError) as e:
+        return {"ok": False, "message": str(e)}
+
+
+def sync(db: Session, d: m.Directory) -> dict:
+    """Import / update users from the directory (VIP Enterprise Gateway 'user store' sync)."""
+    created = updated = 0
+    try:
+        conn = _bind(d)
+        entries = conn.extend.standard.paged_search(
+            d.base_dn, d.sync_filter, SUBTREE, attributes=ALL_ATTRIBUTES, paged_size=500, generator=True
+        )
+        for e in entries:
+            if e.get("type") != "searchResEntry":
+                continue
+            attrs = e["attributes"]
+
+            def first(n, attrs=attrs):
+                v = attrs.get(n)
+                if isinstance(v, list):
+                    v = v[0] if v else ""
+                return str(v or "")
+
+            groups = [str(g).lower() for g in (attrs.get("memberOf") or [])]
+            if d.required_group_dn and d.required_group_dn.lower() not in groups:
+                continue
+            uname = first(d.username_attr)
+            if not uname:
+                continue
+            u = db.scalar(select(m.User).where(m.User.username == uname))
+            if not u:
+                u = m.User(username=uname, source="directory", directory_id=d.id)
+                db.add(u)
+                created += 1
+            elif u.source == "directory":
+                updated += 1
+            else:
+                continue
+            u.email = first(d.email_attr)
+            u.display_name = first(d.display_attr)
+            u.phone = first(d.phone_attr) or u.phone
+            u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
+        conn.unbind()
+        result = f"created {created}, updated {updated}"
+        ok = True
+    except (LDAPException, DirectoryError) as e:
+        result, ok = f"error: {e}", False
+    d.last_sync_at = m.utcnow()
+    d.last_sync_result = result
+    return {"ok": ok, "created": created, "updated": updated, "message": result}

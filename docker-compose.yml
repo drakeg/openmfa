@@ -1,0 +1,45 @@
+# OpenMFA: Postgres + API/UI + FreeRADIUS.  cp .env.example .env, edit, then: docker compose up -d
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: openmfa
+      POSTGRES_USER: openmfa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openmfa"]
+      interval: 5s
+      retries: 20
+
+  openmfa:
+    build: .
+    image: ghcr.io/drakeg/openmfa:latest
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      OPENMFA_DATABASE_URL: postgresql+psycopg://openmfa:${POSTGRES_PASSWORD}@db/openmfa
+      OPENMFA_SECRET_KEY: ${OPENMFA_SECRET_KEY:?set in .env}
+      OPENMFA_RADIUS_API_KEY: ${OPENMFA_RADIUS_API_KEY:?set in .env}
+      OPENMFA_ADMIN_USER: ${OPENMFA_ADMIN_USER:-admin}
+      OPENMFA_ADMIN_PASSWORD: ${OPENMFA_ADMIN_PASSWORD:?set in .env}
+      OPENMFA_PUBLIC_URL: ${OPENMFA_PUBLIC_URL:-http://localhost:8080}
+      OPENMFA_ISSUER: ${OPENMFA_ISSUER:-OpenMFA}
+    ports: ["${OPENMFA_HTTP_PORT:-8080}:8000"]
+
+  freeradius:
+    build: ./deploy/freeradius
+    image: ghcr.io/drakeg/openmfa-freeradius:latest
+    restart: unless-stopped
+    depends_on: [openmfa]
+    environment:
+      OPENMFA_API_URL: http://openmfa:8000
+      OPENMFA_RADIUS_API_KEY: ${OPENMFA_RADIUS_API_KEY}
+      OPENMFA_LOCAL_RADIUS_SECRET: ${OPENMFA_LOCAL_RADIUS_SECRET:-}
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+
+volumes:
+  dbdata:

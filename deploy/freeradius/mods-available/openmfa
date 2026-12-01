@@ -1,0 +1,41 @@
+# OpenMFA rlm_rest instance. FreeRADIUS forwards PAP credentials to the OpenMFA API.
+# The API key travels in the JSON body as Tmp-String-9 (set in the virtual server).
+# Keep the API on localhost / a private network, or use https:// with a trusted certificate.
+rest openmfa {
+	tls {
+		# ca_file = /etc/ssl/certs/ca-certificates.crt
+		check_cert = yes
+		check_cert_cn = yes
+	}
+
+	connect_uri = "$ENV{OPENMFA_API_URL}"
+	connect_timeout = 4.0
+
+	authenticate {
+		uri = "${..connect_uri}/api/radius/authenticate"
+		method = 'post'
+		body = 'json'
+		# Must exceed the longest policy push_timeout (default 25s)
+		timeout = 60
+		tls = ${..tls}
+	}
+
+	accounting {
+		uri = "${..connect_uri}/api/radius/accounting"
+		method = 'post'
+		body = 'json'
+		timeout = 5
+		tls = ${..tls}
+	}
+
+	pool {
+		start = 0
+		min = 0
+		max = 64
+		spare = 8
+		uses = 0
+		retry_delay = 5
+		lifetime = 0
+		idle_timeout = 60
+	}
+}
