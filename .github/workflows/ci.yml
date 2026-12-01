@@ -41,8 +41,8 @@ jobs:
         with: { python-version: "3.12" }
       - run: sudo apt-get update && sudo apt-get install -y freeradius freeradius-rest freeradius-utils
       - run: sudo systemctl stop freeradius || true
-      - run: sudo pip install --break-system-packages -r backend/requirements.txt
-      - run: sudo -E deploy/test/e2e_radius.sh
+      - run: python -m venv /tmp/venv && /tmp/venv/bin/pip install -r backend/requirements.txt
+      - run: sudo -E env PATH="/tmp/venv/bin:$PATH" deploy/test/e2e_radius.sh
 
   docker:
     name: Docker images build
