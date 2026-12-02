@@ -1,0 +1,10 @@
+{
+  "name": "OpenMFA Authenticator",
+  "short_name": "Authenticator",
+  "start_url": "/authenticator",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f1b3d",
+  "theme_color": "#0f1b3d",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

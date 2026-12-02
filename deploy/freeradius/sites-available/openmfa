@@ -1,0 +1,76 @@
+# OpenMFA virtual server: PAP + Access-Challenge, decisions made by the OpenMFA API.
+server openmfa {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		filter_username
+		# Tell the API which configured client sent the request
+		update request {
+			&FreeRADIUS-Client-Shortname := "%{client:shortname}"
+			&FreeRADIUS-Client-IP-Address := "%{Packet-Src-IP-Address}"
+			&Tmp-String-9 := "$ENV{OPENMFA_RADIUS_API_KEY}"
+		}
+		if (!&User-Password) {
+			reject
+		}
+		update control {
+			&Auth-Type := openmfa
+		}
+	}
+
+	authenticate {
+		Auth-Type openmfa {
+			# Fail closed: only an explicit Access-Accept decision from the API accepts.
+			openmfa {
+				fail = 1
+				notfound = 1
+				reject = 1
+				invalid = 1
+				userlock = 1
+				ok = 2
+				updated = 2
+			}
+			if (!(ok || updated)) {
+				update reply {
+					&Reply-Message := "Authentication service unavailable"
+				}
+				reject
+			}
+			if (&control:Response-Packet-Type == Access-Challenge) {
+				handled
+			}
+			if (&control:Response-Packet-Type == Access-Accept) {
+				ok
+			}
+			else {
+				reject
+			}
+		}
+	}
+
+	preacct {
+		acct_unique
+		update request {
+			&FreeRADIUS-Client-Shortname := "%{client:shortname}"
+			&Tmp-String-9 := "$ENV{OPENMFA_RADIUS_API_KEY}"
+		}
+	}
+	accounting {
+		openmfa
+	}
+
+	post-auth {
+		Post-Auth-Type REJECT {
+			attr_filter.access_reject
+		}
+	}
+}

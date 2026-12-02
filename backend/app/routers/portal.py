@@ -1,0 +1,291 @@
+"""End-user self-service portal API (VIP 'My VIP' / self-service portal equivalent)."""
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..db import get_db
+from ..deps import client_ip, portal_user
+from ..security import lookup_hash, make_session, read_session
+from ..services import audit, authflow
+from ..services import credentials as cs
+from ..services.otp import verify_any
+
+router = APIRouter(prefix="/api/portal", tags=["portal"])
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class TicketIn(BaseModel):
+    ticket: str
+    code: str = ""
+    method: str = ""
+
+
+def _session(user: m.User, scope: str) -> dict:
+    return {"token": make_session(str(user.id), "user", {"scope": scope}), "user": me_dict(user)}
+
+
+def me_dict(u: m.User) -> dict:
+    return {"id": u.id, "username": u.username, "display_name": u.display_name or u.username, "email": u.email, "phone": u.phone}
+
+
+def _ticket_user(db: Session, ticket: str) -> m.User:
+    claims = read_session(ticket, "user-mfa")
+    if not claims:
+        raise HTTPException(401, "Your sign-in session expired. Please start again.")
+    u = db.get(m.User, int(claims["sub"]))
+    if not u or u.status != "active" or authflow.is_locked(u):
+        raise HTTPException(403, "Your account is locked. Contact the help desk.")
+    return u
+
+
+@router.post("/login")
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    existing = authflow.find_user(db, body.username)
+    if existing and (existing.status != "active" or authflow.is_locked(existing)):
+        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=body.username, username=body.username, source_ip=ip, detail="locked or disabled")
+        db.commit()
+        raise HTTPException(403, "Your account is locked or disabled. Contact the help desk.")
+    user, ok = authflow.check_first_factor(db, body.username, body.password)
+    if not user or not ok:
+        if user:
+            authflow.register_failure(db, user, authflow.resolve_policy(db, user), source_ip=ip)
+        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=body.username, username=body.username, source_ip=ip, detail="invalid password")
+        db.commit()
+        raise HTTPException(401, "Incorrect username or password")
+    policy = authflow.resolve_policy(db, user)
+    creds = authflow.active_creds(user, policy)
+    if not creds:
+        if not policy.allow_self_enroll:
+            db.commit()
+            raise HTTPException(403, "You have no sign-in methods and self-enrollment is disabled. Contact the help desk.")
+        authflow.register_success(user)
+        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="enroll", detail="first-factor only (no credentials yet)")
+        db.commit()
+        return {"mfa_required": False, **_session(user, "enroll")}
+    db.commit()
+    methods = sorted({c.type for c in creds})
+    return {
+        "mfa_required": True,
+        "ticket": make_session(str(user.id), "user-mfa", minutes=5),
+        "methods": methods,
+        "display_name": user.display_name or user.username,
+    }
+
+
+@router.post("/login/verify")
+def login_verify(body: TicketIn, request: Request, db: Session = Depends(get_db)):
+    user = _ticket_user(db, body.ticket)
+    policy = authflow.resolve_policy(db, user)
+    ok, method, _ = verify_any(db, user, body.code, policy.allowed_methods)
+    ip = client_ip(request)
+    if not ok:
+        authflow.register_failure(db, user, policy, source_ip=ip)
+        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=user.username, username=user.username, source_ip=ip, detail="invalid code")
+        db.commit()
+        raise HTTPException(401, "That code didn't work. Try again.")
+    authflow.register_success(user)
+    audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method=method)
+    db.commit()
+    return _session(user, "full")
+
+
+@router.post("/login/send")
+def login_send(body: TicketIn, request: Request, db: Session = Depends(get_db)):
+    """Send an SMS/voice code, or a push request, during portal sign-in."""
+    user = _ticket_user(db, body.ticket)
+    policy = authflow.resolve_policy(db, user)
+    if body.method == m.CRED_PUSH:
+        if not authflow.active_creds(user, policy, [m.CRED_PUSH]):
+            raise HTTPException(400, "No push device enrolled")
+        pr = authflow.create_push(db, user, {"app": "Self-service portal", "ip": client_ip(request), "type": "portal"}, 60)
+        db.commit()
+        return {"push_id": pr.id}
+    creds = authflow.active_creds(user, policy, [body.method])
+    if body.method not in (m.CRED_SMS, m.CRED_VOICE) or not creds:
+        raise HTTPException(400, "That method isn't available")
+    authflow.send_oob(db, user, creds[0])
+    db.commit()
+    return {"sent": True, "to": cs.mask_phone(creds[0].phone)}
+
+
+@router.get("/login/push/{push_id}")
+def login_push_status(push_id: str, ticket: str, request: Request, db: Session = Depends(get_db)):
+    user = _ticket_user(db, ticket)
+    pr = db.get(m.PushRequest, push_id)
+    if not pr or pr.user_id != user.id:
+        raise HTTPException(404, "Unknown request")
+    if pr.status == "pending" and pr.expires_at < m.utcnow():
+        pr.status = "expired"
+    if pr.status == "approved":
+        authflow.register_success(user)
+        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=client_ip(request), method="push")
+        pr.status = "consumed"
+        db.commit()
+        return {"status": "approved", **_session(user, "full")}
+    db.commit()
+    return {"status": pr.status}
+
+
+@router.get("/invite/{token}")
+def accept_invite(token: str, db: Session = Depends(get_db)):
+    et = db.scalar(select(m.EnrollmentToken).where(m.EnrollmentToken.token_hash == lookup_hash(token), m.EnrollmentToken.purpose == "invite"))
+    if not et or et.used or et.expires_at < m.utcnow():
+        raise HTTPException(400, "This enrollment link is invalid or has expired. Ask the help desk for a new one.")
+    user = db.get(m.User, et.user_id)
+    et.used = True
+    audit.record(db, "portal", "invite_accepted", actor_type="user", actor=user.username, username=user.username)
+    db.commit()
+    return _session(user, "enroll")
+
+
+# ---------------- authenticated self-service ----------------
+
+@router.get("/me")
+def me(user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    policy = authflow.resolve_policy(db, user)
+    return {
+        "user": me_dict(user),
+        "credentials": [cs.serialize(c) for c in user.credentials if c.status != "pending"],
+        "policy": {"allowed_methods": policy.allowed_methods, "max_credentials": policy.max_credentials, "allow_self_enroll": policy.allow_self_enroll},
+    }
+
+
+@router.get("/activity")
+def activity(user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    evs = db.scalars(select(m.AuditEvent).where(m.AuditEvent.username == user.username).order_by(m.AuditEvent.ts.desc()).limit(50)).all()
+    return [{"ts": e.ts, "action": e.action, "result": e.result, "method": e.method, "source_ip": e.source_ip, "client": e.client, "category": e.category} for e in evs]
+
+
+class EnrollIn(BaseModel):
+    type: str
+    name: str = ""
+    phone: str = ""
+    serial: str = ""
+    code: str = ""
+
+
+def _log(db, user, request, action, detail=""):
+    audit.record(db, "portal", action, actor_type="user", actor=user.username, username=user.username, source_ip=client_ip(request), detail=detail)
+
+
+@router.post("/credentials")
+def enroll(body: EnrollIn, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    policy = authflow.resolve_policy(db, user)
+    if not policy.allow_self_enroll:
+        raise HTTPException(403, "Self-enrollment is disabled. Contact the help desk.")
+    if body.type == m.CRED_TOTP:
+        res = cs.begin_totp(db, user, body.name)
+    elif body.type in (m.CRED_SMS, m.CRED_VOICE):
+        res = cs.begin_phone(db, user, body.type, body.phone, body.name)
+    elif body.type == m.CRED_PUSH:
+        res = cs.begin_push(db, user, body.name)
+    elif body.type == m.CRED_HARDWARE:
+        c = cs.add_hardware(db, user, body.serial, body.code, body.name)
+        _log(db, user, request, "credential_added", f"{c.type} {c.serial}")
+        db.commit()
+        return {"credential": cs.serialize(c)}
+    elif body.type == m.CRED_BACKUP:
+        if m.CRED_BACKUP not in policy.allowed_methods:
+            raise HTTPException(400, "Backup codes are not allowed by policy")
+        res = cs.gen_backup(db, user)
+        _log(db, user, request, "backup_codes_generated")
+    else:
+        raise HTTPException(400, "Unknown credential type")
+    db.commit()
+    return res
+
+
+class ConfirmIn(BaseModel):
+    code: str
+
+
+@router.post("/credentials/{cred_id}/confirm")
+def confirm(cred_id: int, body: ConfirmIn, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    c = cs.owned(db, user, cred_id)
+    c = cs.confirm_totp(db, user, cred_id, body.code) if c.type == m.CRED_TOTP else cs.confirm_phone(db, user, cred_id, body.code)
+    _log(db, user, request, "credential_added", f"{c.type} {c.serial}")
+    db.commit()
+    return {"credential": cs.serialize(c)}
+
+
+@router.get("/push-pair-status")
+def push_pair_status(user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    """Portal polls this after showing the pairing QR and compares the id list."""
+    db.refresh(user)
+    return {"push_ids": [c.id for c in user.credentials if c.type == m.CRED_PUSH and c.status == "active"]}
+
+
+class RenameIn(BaseModel):
+    name: str
+
+
+@router.patch("/credentials/{cred_id}")
+def rename(cred_id: int, body: RenameIn, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    c = cs.owned(db, user, cred_id)
+    c.name = body.name.strip()[:100] or c.name
+    db.commit()
+    return cs.serialize(c)
+
+
+@router.delete("/credentials/{cred_id}")
+def delete(cred_id: int, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    c = cs.owned(db, user, cred_id)
+    _log(db, user, request, "credential_removed", f"{c.type} {c.serial}")
+    cs.remove(db, user, c)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/credentials/{cred_id}/test")
+def test_cred(cred_id: int, body: ConfirmIn, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    c = cs.owned(db, user, cred_id)
+    ok, method, cred = verify_any(db, user, body.code, [c.type])
+    _log(db, user, request, "credential_tested", f"{c.serial} {'ok' if ok else 'failed'}")
+    db.commit()
+    return {"ok": ok and (cred is None or cred.id == c.id)}
+
+
+@router.post("/credentials/{cred_id}/send")
+def send_test(cred_id: int, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    c = cs.owned(db, user, cred_id)
+    if c.type in (m.CRED_SMS, m.CRED_VOICE):
+        authflow.send_oob(db, user, c)
+        db.commit()
+        return {"sent": True}
+    if c.type == m.CRED_PUSH:
+        pr = authflow.create_push(db, user, {"app": "Test from portal", "ip": client_ip(request), "type": "test"}, 60)
+        db.commit()
+        return {"push_id": pr.id}
+    raise HTTPException(400, "Nothing to send for this credential")
+
+
+@router.get("/push/{push_id}")
+def push_status(push_id: str, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    pr = db.get(m.PushRequest, push_id)
+    if not pr or pr.user_id != user.id:
+        raise HTTPException(404)
+    if pr.status == "pending" and pr.expires_at < m.utcnow():
+        pr.status = "expired"
+        db.commit()
+    return {"status": pr.status}
+
+
+@router.post("/report-lost")
+def report_lost(request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    """User reports a lost/stolen device: disables all phone-bound credentials."""
+    n = 0
+    for c in user.credentials:
+        if c.type in (m.CRED_TOTP, m.CRED_PUSH) and c.status == "active":
+            c.status = "disabled"
+            n += 1
+    _log(db, user, request, "device_reported_lost", f"disabled {n} credentials")
+    db.commit()
+    return {"disabled": n}

@@ -1,0 +1,171 @@
+"""Shared authentication logic: policy resolution, first factor, lockout, push."""
+import base64
+import time
+from datetime import timedelta
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..db import SessionLocal
+from ..security import numeric_code, random_token, verify_password
+from . import audit, directory, providers
+from .otp import create_oob
+
+
+def default_policy(db: Session) -> m.Policy:
+    p = db.scalar(select(m.Policy).where(m.Policy.is_default.is_(True)))
+    if not p:
+        p = db.scalar(select(m.Policy).order_by(m.Policy.id))
+    if not p:
+        p = m.Policy(name="Default", is_default=True, description="Applies when no other policy matches")
+        db.add(p)
+        db.flush()
+    return p
+
+
+def resolve_policy(db: Session, user: m.User | None, client: m.RadiusClient | None = None) -> m.Policy:
+    for pid in (
+        user.policy_id if user else None,
+        user.group.policy_id if user and user.group else None,
+        client.policy_id if client else None,
+    ):
+        if pid:
+            p = db.get(m.Policy, pid)
+            if p:
+                return p
+    return default_policy(db)
+
+
+def find_user(db: Session, username: str) -> m.User | None:
+    return db.scalar(select(m.User).where(m.User.username == username.strip()))
+
+
+def is_locked(user: m.User) -> bool:
+    if not user.locked:
+        return False
+    if user.locked_until and m.utcnow() >= user.locked_until:
+        user.locked, user.locked_until, user.failed_attempts = False, None, 0
+        return False
+    return True
+
+
+def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None:
+    user.failed_attempts += 1
+    if policy.lockout_threshold and user.failed_attempts >= policy.lockout_threshold and not user.locked:
+        user.locked = True
+        user.locked_until = m.utcnow() + timedelta(minutes=policy.lockout_minutes) if policy.lockout_minutes else None
+        audit.record(db, "auth", "user_locked", result="info", username=user.username, detail=f"after {user.failed_attempts} failures", **ctx)
+
+
+def register_success(user: m.User) -> None:
+    user.failed_attempts = 0
+    user.last_auth_at = m.utcnow()
+
+
+def check_first_factor(db: Session, username: str, password: str) -> tuple[m.User | None, bool]:
+    """Validate username/password against local store or directory. Auto-provisions directory users."""
+    user = find_user(db, username)
+    if user:
+        if user.source == "local":
+            return user, verify_password(password, user.password_hash)
+        d = db.get(m.Directory, user.directory_id) if user.directory_id else None
+        if not d or not d.enabled:
+            return user, False
+        info = directory.authenticate(d, username, password)
+        if info:
+            user.email = info["email"] or user.email
+            user.phone = info["phone"] or user.phone
+            user.display_name = info["display_name"] or user.display_name
+        return user, bool(info)
+    dirs = db.scalars(select(m.Directory).where(m.Directory.enabled.is_(True), m.Directory.auto_provision.is_(True)).order_by(m.Directory.priority)).all()
+    for d in dirs:
+        info = directory.authenticate(d, username, password)
+        if info:
+            user = m.User(
+                username=info["username"] or username, source="directory", directory_id=d.id,
+                email=info["email"], phone=info["phone"], display_name=info["display_name"],
+            )
+            db.add(user)
+            db.flush()
+            audit.record(db, "system", "user_provisioned", username=user.username, detail=f"from directory {d.name}")
+            return user, True
+    return None, False
+
+
+def active_creds(user: m.User, policy: m.Policy, types: list[str] | None = None) -> list[m.Credential]:
+    allowed = types or policy.allowed_methods
+    return [c for c in user.credentials if c.status == "active" and c.type in allowed and c.type in policy.allowed_methods]
+
+
+def has_usable_credential(user: m.User, policy: m.Policy) -> bool:
+    return bool(active_creds(user, policy))
+
+
+def grace_allows(policy: m.Policy) -> bool:
+    if policy.no_credential_action == "allow":
+        return True
+    if policy.no_credential_action == "allow_until" and policy.grace_until:
+        return m.utcnow() < policy.grace_until
+    return False
+
+
+# ---------- out-of-band codes ----------
+
+def send_oob(db: Session, user: m.User, cred: m.Credential) -> None:
+    code = numeric_code(6)
+    create_oob(db, user, cred, code)
+    if cred.type == m.CRED_VOICE:
+        providers.send_voice(db, cred.phone or user.phone, code)
+    else:
+        providers.send_sms(db, cred.phone or user.phone, code)
+
+
+# ---------- push ----------
+
+def create_push(db: Session, user: m.User, context: dict, timeout: int) -> m.PushRequest:
+    pr = m.PushRequest(id=random_token(16), user_id=user.id, context=context, expires_at=m.utcnow() + timedelta(seconds=timeout))
+    db.add(pr)
+    return pr
+
+
+def wait_push(push_id: str, timeout: int) -> str:
+    """Block until the push is answered or times out. Uses a fresh session to see other commits."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with SessionLocal() as s:
+            pr = s.get(m.PushRequest, push_id)
+            if pr and pr.status != "pending":
+                return pr.status
+        time.sleep(0.5)
+    with SessionLocal() as s:
+        pr = s.get(m.PushRequest, push_id)
+        if pr and pr.status == "pending":
+            pr.status = "expired"
+            s.commit()
+            return "expired"
+        return pr.status if pr else "expired"
+
+
+def load_public_key(pem_or_b64: str):
+    data = pem_or_b64.strip()
+    if data.startswith("-----BEGIN"):
+        return serialization.load_pem_public_key(data.encode())
+    return serialization.load_der_public_key(base64.b64decode(data))
+
+
+def verify_device_signature(cred: m.Credential, message: str, signature_b64: str) -> bool:
+    """Verify an ECDSA P-256 signature from WebCrypto (raw r||s) or DER."""
+    try:
+        key = load_public_key(cred.data["public_key"])
+        sig = base64.b64decode(signature_b64)
+        if len(sig) == 64:
+            sig = encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big"))
+        key.verify(sig, message.encode(), ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError, KeyError, TypeError):
+        return False

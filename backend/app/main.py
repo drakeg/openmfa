@@ -1,0 +1,71 @@
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from . import __version__
+from . import models as m
+from .config import get_settings
+from .db import Base, SessionLocal, engine, get_db
+from .routers import admin, device, helpdesk, portal, radius, staff_auth
+from .security import hash_password
+from .services import authflow, settings_store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("openmfa")
+
+
+def bootstrap() -> None:
+    Base.metadata.create_all(engine)
+    s = get_settings()
+    with SessionLocal() as db:
+        authflow.default_policy(db)
+        if not db.scalar(select(m.StaffUser.id).limit(1)):
+            db.add(m.StaffUser(username=s.admin_user, display_name="Administrator", role="superadmin",
+                               password_hash=hash_password(s.admin_password), must_change_password=True))
+            log.warning("Created bootstrap super-admin '%s'. Sign in to /admin and change the password.", s.admin_user)
+        db.execute(delete(m.RadiusState).where(m.RadiusState.expires_at < m.utcnow()))
+        db.commit()
+    if s.secret_key.startswith("change-me") or s.radius_api_key.startswith("change-me"):
+        log.warning("OPENMFA_SECRET_KEY / OPENMFA_RADIUS_API_KEY are using defaults. Set them before production use.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    bootstrap()
+    yield
+
+
+app = FastAPI(title="OpenMFA", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+for r in (radius.router, portal.router, device.router, staff_auth.router, helpdesk.router, admin.router):
+    app.include_router(r)
+
+
+@app.get("/api/health")
+def health(db: Session = Depends(get_db)):
+    db.scalar(select(1))
+    return {"status": "ok", "version": __version__}
+
+
+@app.get("/api/public/branding")
+def branding(db: Session = Depends(get_db)):
+    b = settings_store.get(db, "branding")
+    return {k: b[k] for k in ("org_name", "product_name", "primary_color", "support_email", "support_phone", "portal_message")}
+
+
+# Optional: serve the built web UI from the same process (single-container installs).
+_dist = Path(__file__).resolve().parent.parent / "static"
+if _dist.is_dir():
+    app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = _dist / path
+        if path and f.is_file() and _dist in f.resolve().parents:
+            return FileResponse(f)
+        return FileResponse(_dist / "index.html")

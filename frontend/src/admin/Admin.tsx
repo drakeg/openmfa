@@ -1,0 +1,561 @@
+import { useEffect, useRef, useState } from "react";
+import { Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ago, api, download, fmtDate, METHOD_LABEL } from "../api";
+import { UserDetail, UserTable } from "../helpdesk/Helpdesk";
+import { Can, staffCtx } from "../staff/ctx";
+import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
+import { Badge, Err, Field, Icon, Modal, Status, useLoad, useToast } from "../ui";
+import { EditModal, FormFields, Spec } from "./Form";
+
+const NAV: NavItem[] = [
+  { to: "/admin", label: "Dashboard", icon: "chart", section: "Overview" },
+  { to: "/admin/users", label: "Users", icon: "users", section: "Identity" },
+  { to: "/admin/groups", label: "Groups", icon: "layers", section: "Identity" },
+  { to: "/admin/directories", label: "Directories", icon: "folder", section: "Identity" },
+  { to: "/admin/tokens", label: "Hardware tokens", icon: "token", section: "Identity" },
+  { to: "/admin/policies", label: "Policies", icon: "policy", section: "Access" },
+  { to: "/admin/radius", label: "RADIUS clients", icon: "server", section: "Access" },
+  { to: "/admin/audit", label: "Audit log", icon: "log", section: "Monitoring" },
+  { to: "/admin/staff", label: "Staff accounts", icon: "lock", section: "System", minRole: "admin" },
+  { to: "/admin/api-keys", label: "API keys", icon: "api", section: "System", minRole: "admin" },
+  { to: "/admin/settings", label: "Settings", icon: "gear", section: "System", minRole: "admin" },
+  { to: "/helpdesk", label: "Help desk console", icon: "help", section: "System" },
+];
+const METHODS = ["push", "totp", "hardware", "sms", "voice", "backup_codes"];
+
+export default function Admin() {
+  return (
+    <StaffGate title="Administration" minRole="admin">
+      {(s) => (
+        <staffCtx.Provider value={s}>
+          <Shell staff={s} title="Administration" nav={NAV}>
+            <Routes>
+              <Route index element={<Dashboard />} />
+              <Route path="users" element={<Users />} />
+              <Route path="users/:id" element={<AdminUser />} />
+              <Route path="groups" element={<Groups />} />
+              <Route path="directories" element={<Directories />} />
+              <Route path="tokens" element={<Tokens />} />
+              <Route path="policies" element={<Policies />} />
+              <Route path="radius" element={<RadiusClients />} />
+              <Route path="audit" element={<Audit />} />
+              <Route path="staff" element={<StaffAccounts />} />
+              <Route path="api-keys" element={<ApiKeys />} />
+              <Route path="settings" element={<Settings />} />
+            </Routes>
+          </Shell>
+        </staffCtx.Provider>
+      )}
+    </StaffGate>
+  );
+}
+
+/* ---------------- dashboard ---------------- */
+function Dashboard() {
+  const d = useLoad(() => api("/api/admin/dashboard", { realm: "staff" }));
+  if (d.error) return <Err e={d.error} />;
+  if (!d.data) return null;
+  const x = d.data;
+  const max = Math.max(1, ...x.daily.map((r: any) => r.success + r.failure));
+  const mtotal = Object.values(x.methods as Record<string, number>).reduce((a, b) => a + b, 0) || 1;
+  return (
+    <>
+      <PageHead title="Dashboard" sub="Authentication health across all RADIUS clients and portals." />
+      <div className="grid g4">
+        <div className="card stat"><div className="lbl">Users</div><div className="num">{x.users}</div><div className="sub">{x.radius_clients} RADIUS clients</div></div>
+        <div className="card stat"><div className="lbl">Enrolled</div><div className="num">{x.enrollment_rate}%</div><div className="meter" style={{ marginTop: 6 }}><div style={{ width: `${x.enrollment_rate}%` }} /></div><div className="sub">{x.enrolled_users} of {x.users} have a method</div></div>
+        <div className="card stat"><div className="lbl">Sign-ins, last 24h</div><div className="num">{x.auth_24h.success}</div><div className="sub" style={{ color: x.auth_24h.failure ? "var(--bad)" : undefined }}>{x.auth_24h.failure} failed</div></div>
+        <div className="card stat"><div className="lbl">Locked users</div><div className="num" style={{ color: x.locked_users ? "var(--bad)" : undefined }}>{x.locked_users}</div><div className="sub">{x.push_denied_7d} push denials in 7 days</div></div>
+      </div>
+      <div className="grid" style={{ gridTemplateColumns: "minmax(0,2fr) minmax(0,1fr)", marginTop: 16 }}>
+        <div className="card">
+          <div className="spread"><h2>Authentications, last 14 days</h2><div className="row small"><span className="row" style={{ gap: 4 }}><span className="dot" style={{ color: "var(--brand)" }} />success</span><span className="row" style={{ gap: 4 }}><span className="dot" style={{ color: "#f0959a" }} />failed</span></div></div>
+          <div className="bars">
+            {x.daily.map((r: any) => (
+              <div className="col" key={r.date} title={`${r.date}: ${r.success} ok, ${r.failure} failed`}>
+                <div className="f" style={{ height: `${(r.failure / max) * 100}%` }} />
+                <div className="s" style={{ height: `${(r.success / max) * 100}%` }} />
+              </div>
+            ))}
+          </div>
+          <div className="bars-x">{x.daily.map((r: any) => <span key={r.date}>{r.date.slice(8)}</span>)}</div>
+        </div>
+        <div className="card stack">
+          <h2>Methods used</h2>
+          {Object.entries(x.methods as Record<string, number>).sort((a, b) => b[1] - a[1]).map(([k, v]) => (
+            <div key={k}><div className="spread small"><span>{METHOD_LABEL[k] || k}</span><b>{v}</b></div><div className="meter"><div style={{ width: `${(v / mtotal) * 100}%` }} /></div></div>
+          ))}
+          {Object.keys(x.methods).length === 0 && <div className="faint small">No sign-ins yet.</div>}
+        </div>
+      </div>
+      <div className="grid g2" style={{ marginTop: 16 }}>
+        <div className="card">
+          <h2>Active credentials</h2>
+          <table className="t"><tbody>
+            {METHODS.map((m) => <tr key={m}><td>{METHOD_LABEL[m]}</td><td style={{ textAlign: "right" }}><b>{x.credentials_by_type[m] || 0}</b></td></tr>)}
+            <tr><td className="muted">Hardware tokens in stock</td><td style={{ textAlign: "right" }}>{x.hardware_in_stock}</td></tr>
+          </tbody></table>
+        </div>
+        <div className="card">
+          <h2>Most failures, last 7 days</h2>
+          {x.top_failures.length === 0 ? <div className="faint small">None</div> : (
+            <table className="t"><tbody>{x.top_failures.map((f: any) => <tr key={f.username}><td>{f.username || <span className="faint">(unknown)</span>}</td><td style={{ textAlign: "right" }}><Badge kind="bad">{f.count}</Badge></td></tr>)}</tbody></table>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ---------------- users ---------------- */
+function useRefs() {
+  const policies = useLoad(() => api<any[]>("/api/admin/policies", { realm: "staff" }));
+  const groups = useLoad(() => api<any[]>("/api/admin/groups", { realm: "staff" }));
+  return {
+    policyOpts: [{ value: null, label: "— inherit —" }, ...(policies.data || []).map((p) => ({ value: p.id, label: p.name }))],
+    groupOpts: [{ value: null, label: "— none —" }, ...(groups.data || []).map((g) => ({ value: g.id, label: g.name }))],
+  };
+}
+
+function Users() {
+  const [q, setQ] = useState("");
+  const [qd, setQd] = useState("");
+  const [page, setPage] = useState(0);
+  const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  useEffect(() => { const t = setTimeout(() => { setQd(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
+  const res = useLoad(() => api(`/api/admin/users?q=${encodeURIComponent(qd)}&offset=${page * 100}&limit=100`, { realm: "staff" }), [qd, page]);
+  const refs = useRefs();
+  const userSpecs: Spec[] = [
+    { key: "username", label: "Username" }, { key: "display_name", label: "Display name" },
+    { key: "email", label: "Email" }, { key: "phone", label: "Mobile phone", hint: "E.164, e.g. +15551234567" },
+    { key: "password", label: "Password (local users)", type: "password", hint: "Optional if a directory validates passwords, or the policy is OTP-only." },
+    { key: "group_id", label: "Group", type: "select", options: refs.groupOpts }, { key: "policy_id", label: "Policy override", type: "select", options: refs.policyOpts },
+  ];
+  return (
+    <>
+      <PageHead title="Users" sub={`${res.data?.total ?? "…"} users`} actions={<Can role="admin">
+        <button className="btn" onClick={() => download("/api/admin/reports/users.csv", "openmfa-users.csv")}><Icon n="download" size={16} />Credential report</button>
+        <button className="btn" onClick={() => setImporting(true)}>Import CSV</button>
+        <button className="btn primary" onClick={() => setAdding(true)}><Icon n="plus" size={16} />Add user</button>
+      </Can>} />
+      <div className="card flush">
+        <div className="card-h"><div className="row" style={{ flex: 1 }}><Icon n="search" /><input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} style={{ border: "none", outline: "none", padding: 4 }} /></div>
+          <div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><span className="small faint">Page {page + 1}</span><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
+        <Err e={res.error} />
+        {res.data && <UserTable users={res.data.items} base="/admin" />}
+      </div>
+      {adding && <EditModal title="Add user" path="/api/admin/users" specs={userSpecs} initial={{}} onClose={(s) => { setAdding(false); s && res.reload(); }} />}
+      {importing && <ImportModal title="Import users" path="/api/admin/users/import" help={<>CSV with a header row: <code>username,email,display_name,phone,group</code>. Existing usernames are skipped. Users then enroll through the portal or an enrollment link.</>} onClose={() => { setImporting(false); res.reload(); }} />}
+    </>
+  );
+}
+
+function AdminUser() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const toast = useToast();
+  const [edit, setEdit] = useState<any>(null);
+  const [key, setKey] = useState(0);
+  const refs = useRefs();
+  const specs: Spec[] = [
+    { key: "display_name", label: "Display name" }, { key: "email", label: "Email" }, { key: "phone", label: "Mobile phone" },
+    { key: "status", label: "Status", type: "select", options: [{ value: "active", label: "Active" }, { value: "disabled", label: "Disabled" }] },
+    { key: "group_id", label: "Group", type: "select", options: refs.groupOpts }, { key: "policy_id", label: "Policy override", type: "select", options: refs.policyOpts },
+    { key: "password", label: "Set new password (local users only)", type: "password" },
+  ];
+  async function openEdit() {
+    const d = await api(`/api/helpdesk/users/${id}`, { realm: "staff" });
+    const u = d.user;
+    setEdit({ id: u.id, display_name: u.display_name, email: u.email, phone: u.phone, status: u.status, group_id: u.group_id, policy_id: u.policy_id });
+  }
+  return (
+    <>
+      <UserDetail key={key} base="/admin/users" />
+      <Can role="admin">
+        <div className="card row wrap" style={{ marginTop: 16 }}>
+          <b style={{ flex: 1 }}>Administration</b>
+          <button className="btn" onClick={openEdit}>Edit profile, group & policy</button>
+          <button className="btn" onClick={async () => { const r = await api(`/api/helpdesk/users/${id}/backup-codes`, { realm: "staff", method: "POST" }); alert("Backup codes (share securely, shown once):\n\n" + r.codes.join("\n")); setKey(key + 1); }}>Generate backup codes</button>
+          <button className="btn danger" onClick={async () => { if (!confirm("Delete this user and all their credentials? Hardware tokens return to inventory.")) return; await api(`/api/admin/users/${id}`, { realm: "staff", method: "DELETE" }); toast("User deleted"); nav("/admin/users"); }}>Delete user</button>
+        </div>
+      </Can>
+      {edit && <EditModal title="Edit user" path="/api/admin/users" specs={specs} initial={edit} onClose={(s) => { setEdit(null); s && setKey(key + 1); }} />}
+    </>
+  );
+}
+
+function ImportModal({ title, path, help, onClose }: { title: string; path: string; help: React.ReactNode; onClose: () => void }) {
+  const f = useRef<HTMLInputElement>(null);
+  const [res, setRes] = useState<any>(null);
+  const [err, setErr] = useState("");
+  async function go() {
+    const file = f.current?.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try { setRes(await api(path, { realm: "staff", form: fd, method: "POST" })); } catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <Modal title={title} onClose={onClose} footer={res ? <button className="btn primary" onClick={onClose}>Done</button> : <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={go}>Import</button></>}>
+      <div className="stack">
+        <p className="muted">{help}</p>
+        <Err e={err} />
+        <input type="file" accept=".csv,text/csv" ref={f} />
+        {res && <div className="alert ok">Imported {res.created}{res.skipped !== undefined && `, skipped ${res.skipped}`}.{res.errors?.length > 0 && <ul>{res.errors.map((e: string) => <li key={e}>{e}</li>)}</ul>}</div>}
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------------- generic config list ---------------- */
+function ConfigList({ title, sub, path, specs, columns, blank, extraActions, editExtra }: {
+  title: string; sub: string; path: string; specs: Spec[]; blank: any;
+  columns: { label: string; render: (r: any) => React.ReactNode }[];
+  extraActions?: (r: any, reload: () => void) => React.ReactNode;
+  editExtra?: (v: any, set: (v: any) => void) => React.ReactNode;
+}) {
+  const list = useLoad(() => api<any[]>(path, { realm: "staff" }));
+  const [edit, setEdit] = useState<any>(null);
+  const toast = useToast();
+  return (
+    <>
+      <PageHead title={title} sub={sub} actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit(blank)}><Icon n="plus" size={16} />Add</button></Can>} />
+      <div className="card flush">
+        <Err e={list.error} />
+        {list.data?.length === 0 ? <div className="empty">Nothing here yet.</div> : (
+          <table className="t">
+            <thead><tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}<th /></tr></thead>
+            <tbody>
+              {list.data?.map((r) => (
+                <tr key={r.id}>
+                  {columns.map((c) => <td key={c.label}>{c.render(r)}</td>)}
+                  <td style={{ textAlign: "right" }}><Can role="admin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                    {extraActions?.(r, list.reload)}
+                    <button className="btn sm" onClick={() => setEdit(r)}>Edit</button>
+                    <button className="btn sm danger" onClick={async () => { if (!confirm(`Delete ${r.name}?`)) return; try { await api(`${path}/${r.id}`, { realm: "staff", method: "DELETE" }); list.reload(); } catch (e: any) { toast(e.message, true); } }}>Delete</button>
+                  </div></Can></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      {edit && <EditModal title={edit.id ? `Edit ${edit.name}` : `Add to ${title.toLowerCase()}`} path={path} specs={specs} initial={edit} extra={editExtra} onClose={(s) => { setEdit(null); s && list.reload(); }} />}
+    </>
+  );
+}
+
+function Policies() {
+  const specs: Spec[] = [
+    { key: "name", label: "Name" }, { key: "description", label: "Description" },
+    { key: "allowed_methods", label: "Allowed sign-in methods", type: "multi", full: true, options: METHODS.map((m) => ({ value: m, label: METHOD_LABEL[m] })) },
+    { key: "first_factor", label: "First factor", type: "select", options: [{ value: "directory", label: "Password (directory or local) + second factor" }, { value: "none", label: "Second factor only (password checked elsewhere)" }] },
+    { key: "radius_mode", label: "RADIUS second-factor prompt", type: "select", options: [{ value: "both", label: "Challenge, or code appended to password" }, { value: "challenge", label: "Challenge only (prompt for code)" }, { value: "append", label: "Appended code only (password+123456)" }] },
+    { key: "auto_push", label: "Send push automatically when the user has a push device", type: "bool", full: true },
+    { key: "push_timeout", label: "Push timeout (seconds)", type: "number", hint: "Keep below your VPN/NAS RADIUS timeout." },
+    { key: "no_credential_action", label: "Users with no sign-in method", type: "select", options: [{ value: "reject", label: "Reject" }, { value: "allow", label: "Allow (password only) — rollout grace" }, { value: "allow_until", label: "Allow until a date" }] },
+    { key: "grace_until", label: "Grace period ends", type: "datetime", show: (v) => v.no_credential_action === "allow_until" },
+    { key: "lockout_threshold", label: "Lock after failed attempts", type: "number", hint: "0 disables lockout" },
+    { key: "lockout_minutes", label: "Auto-unlock after (minutes)", type: "number", hint: "0 = stay locked until the help desk unlocks" },
+    { key: "allow_self_enroll", label: "Users can add methods in the self-service portal", type: "bool" },
+    { key: "max_credentials", label: "Max methods per user", type: "number" },
+    { key: "temp_code_max_hours", label: "Max temporary code validity (hours)", type: "number" },
+    { key: "is_default", label: "Default policy", type: "bool", hint: "Applies when no user, group or RADIUS client policy matches." },
+  ];
+  return <ConfigList title="Policies" sub="Control which methods are allowed, how RADIUS prompts users, lockout and enrollment. Precedence: user → group → RADIUS client → default."
+    path="/api/admin/policies" specs={specs}
+    blank={{ name: "", allowed_methods: METHODS, first_factor: "directory", radius_mode: "both", push_timeout: 25, no_credential_action: "reject", lockout_threshold: 5, lockout_minutes: 15, allow_self_enroll: true, max_credentials: 5, temp_code_max_hours: 24, auto_push: false }}
+    columns={[
+      { label: "Policy", render: (r) => <><b>{r.name}</b> {r.is_default && <Badge kind="info">default</Badge>}<div className="small muted">{r.description}</div></> },
+      { label: "Methods", render: (r) => <span className="small">{r.allowed_methods.map((m: string) => METHOD_LABEL[m]).join(", ")}</span> },
+      { label: "RADIUS", render: (r) => <span className="small">{r.first_factor === "none" ? "OTP only" : "password + "}{r.radius_mode}{r.auto_push && ", auto-push"}</span> },
+      { label: "Lockout", render: (r) => <span className="small">{r.lockout_threshold ? `${r.lockout_threshold} tries / ${r.lockout_minutes || "∞"} min` : "off"}</span> },
+    ]} />;
+}
+
+function Groups() {
+  const refs = useRefs();
+  return <ConfigList title="Groups" sub="Group users to apply a policy. Directory users can map from an LDAP group DN." path="/api/admin/groups"
+    specs={[{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "policy_id", label: "Policy", type: "select", options: refs.policyOpts }, { key: "ldap_group_dn", label: "LDAP group DN (optional)", full: true }]}
+    blank={{ name: "", policy_id: null }}
+    columns={[{ label: "Group", render: (r) => <><b>{r.name}</b><div className="small muted">{r.description}</div></> }, { label: "Policy", render: (r) => refs.policyOpts.find((p) => p.value === r.policy_id)?.label }]} />;
+}
+
+function RadiusClients() {
+  const refs = useRefs();
+  const toast = useToast();
+  return (
+    <>
+      <ConfigList title="RADIUS clients" sub="VPN concentrators, firewalls, Wi-Fi controllers and other NAS devices allowed to send requests. Changes sync to FreeRADIUS within 30 seconds."
+        path="/api/admin/radius-clients"
+        specs={[
+          { key: "name", label: "Short name", hint: "Letters, numbers, - and _" }, { key: "address", label: "IP address or CIDR", hint: "e.g. 10.0.0.5 or 10.0.0.0/24" },
+          { key: "secret", label: "Shared secret", type: "password", hint: "Use a long random secret; enter the same one on the device." },
+          { key: "nas_type", label: "Device type", type: "select", options: ["other", "cisco", "paloalto", "fortinet", "juniper", "citrix", "pfsense", "ubiquiti", "aruba", "meraki"].map((x) => ({ value: x, label: x })) },
+          { key: "policy_id", label: "Policy for this client", type: "select", options: refs.policyOpts }, { key: "enabled", label: "Enabled", type: "bool" },
+          { key: "description", label: "Description", full: true },
+        ]}
+        blank={{ name: "", address: "", secret: "", nas_type: "other", policy_id: null, enabled: true }}
+        editExtra={(v, set) => !v.id && <button className="btn sm" onClick={async () => set({ ...v, secret: (await api("/api/admin/radius-clients/generate-secret", { realm: "staff" })).secret })}>Generate a strong secret</button>}
+        extraActions={(r) => <button className="btn sm" onClick={async () => { const s = await api(`/api/admin/radius-clients/${r.id}/reveal-secret`, { realm: "staff", method: "POST" }); await navigator.clipboard.writeText(s.secret).catch(() => {}); toast("Secret copied to clipboard"); }}>Copy secret</button>}
+        columns={[
+          { label: "Client", render: (r) => <><b>{r.name}</b><div className="small muted">{r.description}</div></> },
+          { label: "Address", render: (r) => <span className="mono">{r.address}</span> },
+          { label: "Type", render: (r) => r.nas_type }, { label: "Policy", render: (r) => refs.policyOpts.find((p) => p.value === r.policy_id)?.label },
+          { label: "Status", render: (r) => <Status s={r.enabled ? "active" : "disabled"} /> },
+        ]} />
+      <div className="card" style={{ marginTop: 16 }}>
+        <h2>Device settings</h2>
+        <p className="muted small">Point the device at this server on UDP 1812 (auth) and 1813 (accounting), protocol <b>PAP</b>, timeout <b>≥ 30 seconds</b> (60 recommended for push). Users answer the challenge with a code, or type <code>1</code> for push, <code>2</code> for a text, <code>3</code> for a call. Devices that can't show challenges can use an "append" policy: password followed by the 6-digit code.</p>
+      </div>
+    </>
+  );
+}
+
+function Directories() {
+  const toast = useToast();
+  const [test, setTest] = useState<any>(null);
+  return (
+    <>
+      <ConfigList title="Directories" sub="Validate passwords against Active Directory / LDAP and import users. Users are created automatically on first successful sign-in."
+        path="/api/admin/directories"
+        specs={[
+          { key: "name", label: "Name" }, { key: "kind", label: "Type", type: "select", options: [{ value: "ad", label: "Active Directory" }, { value: "ldap", label: "OpenLDAP / other" }] },
+          { key: "url", label: "Server URL", hint: "ldaps://dc1.corp.example.com:636", full: true },
+          { key: "bind_dn", label: "Service account DN / UPN" }, { key: "bind_password", label: "Service account password", type: "password" },
+          { key: "base_dn", label: "Base DN", full: true }, { key: "user_filter", label: "User lookup filter", hint: "{username} is replaced", full: true },
+          { key: "sync_filter", label: "Sync filter", full: true }, { key: "required_group_dn", label: "Only members of group DN (optional)", full: true },
+          { key: "username_attr", label: "Username attribute" }, { key: "display_attr", label: "Display name attribute" },
+          { key: "email_attr", label: "Email attribute" }, { key: "phone_attr", label: "Mobile attribute" },
+          { key: "start_tls", label: "Use StartTLS (ldap://)", type: "bool" }, { key: "verify_tls", label: "Verify TLS certificate", type: "bool" },
+          { key: "auto_provision", label: "Auto-create users on first sign-in", type: "bool" }, { key: "enabled", label: "Enabled", type: "bool" },
+          { key: "priority", label: "Priority (lower first)", type: "number" },
+        ]}
+        blank={{ name: "", kind: "ad", url: "ldaps://", base_dn: "", user_filter: "(&(objectClass=user)(sAMAccountName={username}))", sync_filter: "(&(objectClass=user)(objectCategory=person))", username_attr: "sAMAccountName", display_attr: "displayName", email_attr: "mail", phone_attr: "mobile", verify_tls: true, auto_provision: true, enabled: true, priority: 10 }}
+        extraActions={(r, reload) => <>
+          <button className="btn sm" onClick={() => setTest(r)}>Test</button>
+          <button className="btn sm" onClick={async () => { toast("Sync started…"); const s = await api(`/api/admin/directories/${r.id}/sync`, { realm: "staff", method: "POST" }); toast(s.message, !s.ok); reload(); }}>Sync now</button>
+        </>}
+        columns={[
+          { label: "Directory", render: (r) => <><b>{r.name}</b><div className="small muted mono">{r.url}</div></> },
+          { label: "Base DN", render: (r) => <span className="small mono">{r.base_dn}</span> },
+          { label: "Last sync", render: (r) => <span className="small">{r.last_sync_at ? `${ago(r.last_sync_at)} — ${r.last_sync_result}` : "never"}</span> },
+          { label: "Status", render: (r) => <Status s={r.enabled ? "active" : "disabled"} /> },
+        ]} />
+      {test && <DirTest d={test} onClose={() => setTest(null)} />}
+    </>
+  );
+}
+
+function DirTest({ d, onClose }: { d: any; onClose: () => void }) {
+  const [u, setU] = useState("");
+  const [r, setR] = useState<any>(null);
+  return (
+    <Modal title={`Test ${d.name}`} onClose={onClose} footer={<button className="btn primary" onClick={async () => setR(await api(`/api/admin/directories/${d.id}/test`, { realm: "staff", body: { username: u } }))}>Run test</button>}>
+      <div className="stack">
+        <Field label="Look up a username (optional)"><input value={u} onChange={(e) => setU(e.target.value)} /></Field>
+        {r && <div className={"alert " + (r.ok ? "ok" : "err")}>{r.message}</div>}
+        {r?.user && <pre className="secret small">{JSON.stringify(r.user, null, 2)}</pre>}
+      </div>
+    </Modal>
+  );
+}
+
+/* ---------------- hardware tokens ---------------- */
+function Tokens() {
+  const [state, setState] = useState("all");
+  const [q, setQ] = useState("");
+  const list = useLoad(() => api<any[]>(`/api/admin/tokens?state=${state}&q=${encodeURIComponent(q)}`, { realm: "staff" }), [state, q]);
+  const [imp, setImp] = useState(false);
+  const toast = useToast();
+  return (
+    <>
+      <PageHead title="Hardware tokens" sub="OATH HOTP/TOTP key fobs and cards. Import seed files from your vendor, then assign to users (help desk) or let users self-register by serial number."
+        actions={<Can role="admin"><button className="btn primary" onClick={() => setImp(true)}>Import seed file</button></Can>} />
+      <div className="card flush">
+        <div className="card-h">
+          <div className="tabs" style={{ margin: 0, border: 0 }}>{["all", "unassigned", "assigned"].map((s) => <button key={s} className={state === s ? "on" : ""} onClick={() => setState(s)}>{s}</button>)}</div>
+          <input placeholder="Serial…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220 }} />
+        </div>
+        {list.data?.length === 0 ? <div className="empty">No tokens.</div> : (
+          <table className="t">
+            <thead><tr><th>Serial</th><th>Model</th><th>Type</th><th>Assigned to</th><th>Last used</th><th /></tr></thead>
+            <tbody>{list.data?.map((t) => (
+              <tr key={t.id}>
+                <td className="mono">{t.serial}</td><td>{t.model || "—"}</td>
+                <td className="small">{t.period ? `TOTP ${t.period}s` : "HOTP"} · {t.digits} digits</td>
+                <td>{t.username ? <a href={`/admin/users/${t.user_id}`}>{t.username}</a> : <Badge kind="ok">in stock</Badge>}</td>
+                <td className="small muted">{ago(t.last_used_at)}</td>
+                <td style={{ textAlign: "right" }}>{!t.username && <Can role="admin"><button className="btn sm danger" onClick={async () => { if (confirm(`Delete ${t.serial}?`)) { await api(`/api/admin/tokens/${t.id}`, { realm: "staff", method: "DELETE" }); toast("Deleted"); list.reload(); } }}>Delete</button></Can>}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+      </div>
+      {imp && <ImportModal title="Import token seeds" path="/api/admin/tokens/import" onClose={() => { setImp(false); list.reload(); }}
+        help={<>CSV: <code>serial,secret,format,type,digits,period,algorithm,model</code>. <code>format</code> is <code>hex</code> or <code>base32</code>; <code>type</code> is <code>totp</code> or <code>hotp</code>. Seeds are encrypted at rest. Delete the seed file after import.</>} />}
+    </>
+  );
+}
+
+/* ---------------- audit ---------------- */
+function Audit() {
+  const [sp] = useSearchParams();
+  const [f, setF] = useState({ q: "", category: "", result: "", username: sp.get("username") || "", days: 7 });
+  const [page, setPage] = useState(0);
+  const qs = `q=${encodeURIComponent(f.q)}&category=${f.category}&result=${f.result}&username=${encodeURIComponent(f.username)}&days=${f.days}`;
+  const res = useLoad(() => api(`/api/admin/audit?${qs}&offset=${page * 100}&limit=100`, { realm: "staff" }), [qs, page]);
+  return (
+    <>
+      <PageHead title="Audit log" sub="Every authentication, self-service change, help desk action and admin change." actions={<button className="btn" onClick={() => download(`/api/admin/audit/export.csv?${qs}`, "openmfa-audit.csv")}><Icon n="download" size={16} />Export CSV</button>} />
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="grid g4">
+          <Field label="Search"><input value={f.q} onChange={(e) => { setF({ ...f, q: e.target.value }); setPage(0); }} placeholder="action, IP, client…" /></Field>
+          <Field label="User"><input value={f.username} onChange={(e) => { setF({ ...f, username: e.target.value }); setPage(0); }} /></Field>
+          <Field label="Category"><select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="">All</option>{["auth", "portal", "helpdesk", "admin", "system"].map((c) => <option key={c}>{c}</option>)}</select></Field>
+          <div className="grid g2">
+            <Field label="Result"><select value={f.result} onChange={(e) => setF({ ...f, result: e.target.value })}><option value="">All</option><option>success</option><option>failure</option><option>info</option></select></Field>
+            <Field label="Period"><select value={f.days} onChange={(e) => setF({ ...f, days: +e.target.value })}>{[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d} days</option>)}</select></Field>
+          </div>
+        </div>
+      </div>
+      <div className="card flush">
+        <div className="card-h"><span className="small muted">{res.data?.total ?? 0} events</span><div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
+        <table className="t">
+          <thead><tr><th>Time</th><th>Event</th><th>User</th><th>Actor</th><th>Source</th><th>Detail</th></tr></thead>
+          <tbody>{res.data?.items.map((e: any) => (
+            <tr key={e.id}>
+              <td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDate(e.ts)}</td>
+              <td><Status s={e.result} /> <b className="small">{e.action.replace(/_/g, " ")}</b>{e.method && <div className="small muted">{METHOD_LABEL[e.method] || e.method}</div>}</td>
+              <td className="small">{e.username}</td>
+              <td className="small">{e.actor}<div className="faint">{e.actor_type}</div></td>
+              <td className="small mono">{e.source_ip}<div className="faint">{e.client}</div></td>
+              <td className="small muted" style={{ maxWidth: 300 }}>{e.detail}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+/* ---------------- staff ---------------- */
+function StaffAccounts() {
+  const list = useLoad(() => api<any[]>("/api/admin/staff", { realm: "staff" }));
+  const [edit, setEdit] = useState<any>(null);
+  const toast = useToast();
+  const roles = [{ value: "helpdesk", label: "Help desk" }, { value: "admin", label: "Administrator" }, { value: "superadmin", label: "Super administrator" }, { value: "auditor", label: "Auditor (read-only)" }];
+  const call = async (path: string, method = "POST", msg = "Done") => { try { await api(path, { realm: "staff", method }); toast(msg); list.reload(); } catch (e: any) { toast(e.message, true); } };
+  return (
+    <>
+      <PageHead title="Staff accounts" sub="Help desk agents, administrators and auditors. Staff always sign in with an authenticator app." actions={<Can role="superadmin"><button className="btn primary" onClick={() => setEdit({ role: "helpdesk" })}><Icon n="plus" size={16} />Add staff</button></Can>} />
+      <div className="card flush">
+        <table className="t">
+          <thead><tr><th>Name</th><th>Role</th><th>MFA</th><th>Last sign-in</th><th>Status</th><th /></tr></thead>
+          <tbody>{list.data?.map((s) => (
+            <tr key={s.id}>
+              <td><b>{s.display_name || s.username}</b><div className="small muted">{s.username} {s.email && `· ${s.email}`}</div></td>
+              <td><Badge kind="info">{s.role}</Badge></td>
+              <td>{s.mfa_enrolled ? <Badge kind="ok">enrolled</Badge> : <Badge kind="warn">at next sign-in</Badge>}</td>
+              <td className="small muted">{ago(s.last_login_at)}</td>
+              <td><Status s={s.active ? "active" : "disabled"} /></td>
+              <td style={{ textAlign: "right" }}><Can role="superadmin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
+                <button className="btn sm" onClick={() => setEdit({ id: s.id, display_name: s.display_name, email: s.email, role: s.role, active: s.active })}>Edit</button>
+                <button className="btn sm" onClick={() => confirm("Reset MFA? They'll enroll again at next sign-in.") && call(`/api/admin/staff/${s.id}/reset-mfa`, "POST", "MFA reset")}>Reset MFA</button>
+                <button className="btn sm danger" onClick={() => confirm(`Delete ${s.username}?`) && call(`/api/admin/staff/${s.id}`, "DELETE", "Deleted")}>Delete</button>
+              </div></Can></td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      {edit && <EditModal title={edit.id ? "Edit staff account" : "Add staff account"} path="/api/admin/staff" initial={edit} onClose={(s) => { setEdit(null); s && list.reload(); }}
+        specs={[
+          ...(edit.id ? [] : [{ key: "username", label: "Username" } as Spec]),
+          { key: "display_name", label: "Display name" }, { key: "email", label: "Email" },
+          { key: "role", label: "Role", type: "select", options: roles },
+          { key: "password", label: edit.id ? "Set temporary password" : "Temporary password", type: "password", hint: "12+ characters. They must change it at first sign-in." },
+          ...(edit.id ? [{ key: "active", label: "Active", type: "bool" } as Spec] : []),
+        ]} />}
+    </>
+  );
+}
+
+function ApiKeys() {
+  const list = useLoad(() => api<any[]>("/api/admin/api-keys", { realm: "staff" }));
+  const [name, setName] = useState("");
+  const [created, setCreated] = useState("");
+  const toast = useToast();
+  return (
+    <>
+      <PageHead title="API keys" sub="Keys for additional FreeRADIUS servers and integrations. A key with the radius scope can call /api/radius/*." />
+      <Can role="superadmin">
+        <div className="card row" style={{ marginBottom: 16 }}>
+          <input placeholder="Key name, e.g. freeradius-dr-site" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn primary" disabled={!name} onClick={async () => { try { const r = await api("/api/admin/api-keys", { realm: "staff", body: { name, scopes: ["radius"] } }); setCreated(r.key); setName(""); list.reload(); } catch (e: any) { toast(e.message, true); } }}>Create key</button>
+        </div>
+      </Can>
+      {created && <div className="alert warn stack" style={{ marginBottom: 16 }}><b>Copy this key now. It won't be shown again.</b><div className="secret mono">{created}</div></div>}
+      <div className="card flush">
+        <table className="t">
+          <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Created</th><th>Last used</th><th /></tr></thead>
+          <tbody>{list.data?.map((k) => (
+            <tr key={k.id}>
+              <td><b>{k.name}</b> {k.revoked && <Badge kind="bad">revoked</Badge>}</td><td className="mono">{k.prefix}…</td><td>{k.scopes.join(", ")}</td>
+              <td className="small">{fmtDate(k.created_at)}<div className="faint">{k.created_by}</div></td><td className="small muted">{ago(k.last_used_at)}</td>
+              <td style={{ textAlign: "right" }}>{!k.revoked && <Can role="superadmin"><button className="btn sm danger" onClick={async () => { if (confirm("Revoke this key?")) { await api(`/api/admin/api-keys/${k.id}/revoke`, { realm: "staff", method: "POST" }); list.reload(); } }}>Revoke</button></Can>}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+        {list.data?.length === 0 && <div className="empty">No API keys. The default FreeRADIUS container uses OPENMFA_RADIUS_API_KEY.</div>}
+      </div>
+    </>
+  );
+}
+
+/* ---------------- settings ---------------- */
+function Settings() {
+  const s = useLoad(() => api("/api/admin/settings", { realm: "staff" }));
+  const [tab, setTab] = useState("branding");
+  const [v, setV] = useState<any>(null);
+  const [testTo, setTestTo] = useState("");
+  const toast = useToast();
+  useEffect(() => { if (s.data) setV(s.data[tab]); }, [s.data, tab]);
+  const specs: Record<string, Spec[]> = {
+    branding: [
+      { key: "org_name", label: "Organization name" }, { key: "product_name", label: "Portal title" },
+      { key: "primary_color", label: "Brand color", hint: "Hex, e.g. #1f4fd1" }, { key: "support_email", label: "Help desk email" },
+      { key: "support_phone", label: "Help desk phone" }, { key: "portal_message", label: "Portal welcome message", full: true },
+    ],
+    sms: [
+      { key: "provider", label: "Provider", type: "select", options: [{ value: "console", label: "Console (log only — testing)" }, { value: "twilio", label: "Twilio (SMS and voice)" }] },
+      { key: "twilio_from", label: "From number", show: (x) => x.provider === "twilio" },
+      { key: "twilio_sid", label: "Account SID", show: (x) => x.provider === "twilio" }, { key: "twilio_token", label: "Auth token", type: "password", show: (x) => x.provider === "twilio" },
+      { key: "message", label: "Text message template", full: true, hint: "{org} and {code} are replaced" },
+    ],
+    email: [
+      { key: "provider", label: "Provider", type: "select", options: [{ value: "console", label: "Console (log only — testing)" }, { value: "smtp", label: "SMTP" }] },
+      { key: "from_addr", label: "From address" }, { key: "host", label: "SMTP host" }, { key: "port", label: "Port", type: "number" },
+      { key: "username", label: "Username" }, { key: "password", label: "Password", type: "password" }, { key: "starttls", label: "Use STARTTLS", type: "bool" },
+    ],
+    enrollment: [{ key: "invite_hours", label: "Enrollment link validity (hours)", type: "number" }, { key: "issuer", label: "Name shown in authenticator apps" }],
+  };
+  if (!s.data || !v) return <Err e={s.error} />;
+  return (
+    <>
+      <PageHead title="Settings" />
+      <div className="tabs">{[["branding", "Branding"], ["sms", "SMS & voice"], ["email", "Email"], ["enrollment", "Enrollment"]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
+      <div className="card stack">
+        <FormFields specs={specs[tab]} value={v} onChange={setV} />
+        <div className="row">
+          <button className="btn primary" onClick={async () => { try { await api(`/api/admin/settings/${tab}`, { realm: "staff", method: "PUT", body: v }); toast("Settings saved"); s.reload(); } catch (e: any) { toast(e.message, true); } }}>Save</button>
+          {(tab === "sms" || tab === "email") && <>
+            <span style={{ flex: 1 }} />
+            <input style={{ maxWidth: 240 }} placeholder={tab === "sms" ? "+15551234567" : "you@example.com"} value={testTo} onChange={(e) => setTestTo(e.target.value)} />
+            {(tab === "sms" ? ["sms", "voice"] : ["email"]).map((k) => <button key={k} className="btn" disabled={!testTo} onClick={async () => { const r = await api(`/api/admin/settings/test/${k}`, { realm: "staff", body: { to: testTo } }); toast(r.message, !r.ok); }}>Send test {k}</button>)}
+          </>}
+        </div>
+      </div>
+    </>
+  );
+}

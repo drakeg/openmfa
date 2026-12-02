@@ -1,0 +1,577 @@
+"""Administrator console API."""
+import csv
+import io
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from .. import models as m
+from ..db import get_db
+from ..deps import client_ip, staff_user
+from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
+from ..services import audit, directory, providers, settings_store
+from ..services import credentials as cs
+from ..services.otp import DIGESTS, normalize_secret
+from .helpdesk import user_summary
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+admin = staff_user("admin")
+super_admin = staff_user("superadmin")
+reader = staff_user("admin", allow_auditor_read=True)
+
+
+def _log(db, s, request, action, detail="", username=""):
+    audit.record(db, "admin", action, actor_type="staff", actor=s.username, username=username, source_ip=client_ip(request), detail=detail)
+
+
+def _commit(db: Session):
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise HTTPException(409, "That name or identifier is already in use") from e
+
+
+def _row(obj, fields: list[str]) -> dict:
+    return {f: getattr(obj, f) for f in ["id", *fields]}
+
+
+# ---------------- dashboard ----------------
+
+@router.get("/dashboard")
+def dashboard(db: Session = Depends(get_db), s=Depends(reader)):
+    now = m.utcnow()
+    total_users = db.scalar(select(func.count(m.User.id))) or 0
+    enrolled = db.scalar(select(func.count(func.distinct(m.Credential.user_id))).where(m.Credential.status == "active", m.Credential.user_id.is_not(None))) or 0
+    locked = db.scalar(select(func.count(m.User.id)).where(m.User.locked.is_(True))) or 0
+    by_type = dict(db.execute(select(m.Credential.type, func.count()).where(m.Credential.user_id.is_not(None), m.Credential.status == "active").group_by(m.Credential.type)).all())
+    inv = db.scalar(select(func.count(m.Credential.id)).where(m.Credential.type == m.CRED_HARDWARE, m.Credential.user_id.is_(None))) or 0
+    since = now - timedelta(days=14)
+    rows = db.execute(
+        select(m.AuditEvent.ts, m.AuditEvent.result, m.AuditEvent.method)
+        .where(m.AuditEvent.ts >= since, m.AuditEvent.action.in_(["radius_auth", "login"]))
+    ).all()
+    days = {(since + timedelta(days=i + 1)).date().isoformat(): {"success": 0, "failure": 0} for i in range(14)}
+    methods: dict[str, int] = {}
+    s24 = f24 = 0
+    for ts, result, method in rows:
+        k = ts.date().isoformat()
+        if k in days and result in ("success", "failure"):
+            days[k][result] += 1
+        if result == "success" and method and method != "enroll":
+            methods[method] = methods.get(method, 0) + 1
+        if ts >= now - timedelta(hours=24):
+            s24 += result == "success"
+            f24 += result == "failure"
+    top_fail = db.execute(
+        select(m.AuditEvent.username, func.count()).where(m.AuditEvent.ts >= now - timedelta(days=7), m.AuditEvent.result == "failure", m.AuditEvent.category == "auth")
+        .group_by(m.AuditEvent.username).order_by(func.count().desc()).limit(5)
+    ).all()
+    fraud = db.scalar(select(func.count(m.AuditEvent.id)).where(m.AuditEvent.action == "push_denied", m.AuditEvent.ts >= now - timedelta(days=7))) or 0
+    return {
+        "users": total_users, "enrolled_users": enrolled, "locked_users": locked,
+        "enrollment_rate": round(enrolled / total_users * 100, 1) if total_users else 0,
+        "credentials_by_type": by_type, "hardware_in_stock": inv,
+        "auth_24h": {"success": s24, "failure": f24},
+        "daily": [{"date": k, **v} for k, v in days.items()],
+        "methods": methods, "top_failures": [{"username": u, "count": c} for u, c in top_fail],
+        "push_denied_7d": fraud,
+        "radius_clients": db.scalar(select(func.count(m.RadiusClient.id))) or 0,
+    }
+
+
+# ---------------- users ----------------
+
+class UserIn(BaseModel):
+    username: str | None = None
+    email: str | None = None
+    display_name: str | None = None
+    phone: str | None = None
+    password: str | None = None
+    status: str | None = None
+    group_id: int | None = None
+    policy_id: int | None = None
+
+
+@router.get("/users")
+def list_users(q: str = "", offset: int = 0, limit: int = 100, db: Session = Depends(get_db), s=Depends(reader)):
+    stmt = select(m.User)
+    if q:
+        like = f"%{q}%"
+        stmt = stmt.where(or_(m.User.username.ilike(like), m.User.email.ilike(like), m.User.display_name.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    users = db.scalars(stmt.order_by(m.User.username).offset(offset).limit(min(limit, 500))).all()
+    return {"total": total, "items": [user_summary(u) for u in users]}
+
+
+@router.post("/users")
+def create_user(body: UserIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if not body.username:
+        raise HTTPException(400, "Username is required")
+    u = m.User(username=body.username.strip(), email=body.email or "", display_name=body.display_name or "", phone=body.phone or "",
+               group_id=body.group_id, policy_id=body.policy_id, source="local",
+               password_hash=hash_password(body.password) if body.password else "")
+    db.add(u)
+    _commit(db)
+    _log(db, s, request, "user_created", username=u.username)
+    db.commit()
+    return user_summary(u)
+
+
+@router.patch("/users/{uid}")
+def update_user(uid: int, body: UserIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    u = db.get(m.User, uid) or _404()
+    data = body.model_dump(exclude_unset=True)
+    for f in ("email", "display_name", "phone", "status", "group_id", "policy_id"):
+        if f in data:
+            setattr(u, f, data[f] if data[f] is not None or f in ("group_id", "policy_id") else "")
+    if data.get("password"):
+        if u.source != "local":
+            raise HTTPException(400, "Directory users change their password in the directory")
+        u.password_hash = hash_password(data["password"])
+    _log(db, s, request, "user_updated", ",".join(k for k in data if k != "password") + (" password" if data.get("password") else ""), u.username)
+    _commit(db)
+    return user_summary(u)
+
+
+@router.delete("/users/{uid}")
+def delete_user(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    u = db.get(m.User, uid) or _404()
+    for c in list(u.credentials):
+        cs.remove(db, u, c)
+    _log(db, s, request, "user_deleted", username=u.username)
+    db.delete(u)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/users/import")
+async def import_users(file: UploadFile, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    """CSV columns: username,email,display_name,phone,group (header row required)."""
+    text = (await file.read()).decode("utf-8-sig")
+    groups = {g.name.lower(): g.id for g in db.scalars(select(m.Group))}
+    created = skipped = 0
+    errors = []
+    for i, row in enumerate(csv.DictReader(io.StringIO(text)), start=2):
+        uname = (row.get("username") or "").strip()
+        if not uname:
+            errors.append(f"line {i}: missing username")
+            continue
+        if db.scalar(select(m.User.id).where(m.User.username == uname)):
+            skipped += 1
+            continue
+        db.add(m.User(username=uname, email=(row.get("email") or "").strip(), display_name=(row.get("display_name") or "").strip(),
+                      phone=(row.get("phone") or "").strip(), group_id=groups.get((row.get("group") or "").strip().lower())))
+        created += 1
+    _log(db, s, request, "users_imported", f"created {created}, skipped {skipped}")
+    db.commit()
+    return {"created": created, "skipped": skipped, "errors": errors[:50]}
+
+
+def _404():
+    raise HTTPException(404, "Not found")
+
+
+# ---------------- generic CRUD for config objects ----------------
+
+def crud(path: str, model, fields: list[str], secret_map: dict[str, str] | None = None, guard=None):
+    secret_map = secret_map or {}
+
+    def out(o):
+        d = _row(o, fields)
+        for plain, enc in secret_map.items():
+            d[plain] = "********" if getattr(o, enc) else ""
+        return d
+
+    @router.get(f"/{path}", name=f"list_{path}")
+    def _list(db: Session = Depends(get_db), s=Depends(reader)):
+        return [out(o) for o in db.scalars(select(model).order_by(model.id))]
+
+    def apply(o, data):
+        for k, v in data.items():
+            if k in ("id", "created_at", "last_sync_at", "last_sync_result"):
+                continue
+            if k in secret_map:
+                if v and v != "********":
+                    setattr(o, secret_map[k], encrypt(v))
+            elif k in fields:
+                setattr(o, k, v)
+
+    @router.post(f"/{path}", name=f"create_{path}")
+    def _create(data: dict, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+        o = model()
+        for col in model.__table__.columns:
+            if col.default is not None and getattr(o, col.key) is None:
+                setattr(o, col.key, col.default.arg(None) if col.default.is_callable else col.default.arg)
+        apply(o, data)
+        if guard:
+            guard(db, o, data, creating=True)
+        db.add(o)
+        _commit(db)
+        _log(db, s, request, f"{path}_created", getattr(o, "name", str(o.id)))
+        db.commit()
+        return out(o)
+
+    @router.patch(f"/{path}/{{oid}}", name=f"update_{path}")
+    def _update(oid: int, data: dict, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+        o = db.get(model, oid) or _404()
+        apply(o, data)
+        if guard:
+            guard(db, o, data, creating=False)
+        _log(db, s, request, f"{path}_updated", getattr(o, "name", str(o.id)))
+        _commit(db)
+        return out(o)
+
+    @router.delete(f"/{path}/{{oid}}", name=f"delete_{path}")
+    def _delete(oid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+        o = db.get(model, oid) or _404()
+        if getattr(o, "is_default", False):
+            raise HTTPException(400, "The default policy can't be deleted")
+        _log(db, s, request, f"{path}_deleted", getattr(o, "name", str(o.id)))
+        db.delete(o)
+        _commit(db)
+        return {"ok": True}
+
+
+def _policy_guard(db: Session, p: m.Policy, data: dict, creating: bool):
+    if p.grace_until and isinstance(p.grace_until, str):
+        p.grace_until = datetime.fromisoformat(p.grace_until)
+    bad = [x for x in (p.allowed_methods or []) if x not in m.CRED_TYPES]
+    if bad:
+        raise HTTPException(400, f"Unknown methods: {bad}")
+    if p.radius_mode not in ("challenge", "append", "both") or p.first_factor not in ("directory", "none"):
+        raise HTTPException(400, "Invalid RADIUS mode or first-factor setting")
+    if data.get("is_default"):
+        for other in db.scalars(select(m.Policy).where(m.Policy.id != (p.id or 0))):
+            other.is_default = False
+
+
+def _client_guard(db: Session, c: m.RadiusClient, data: dict, creating: bool):
+    import ipaddress
+
+    try:
+        ipaddress.ip_network(c.address, strict=False)
+    except ValueError as e:
+        raise HTTPException(400, "Address must be an IP address or CIDR range") from e
+    if creating and not c.secret_enc:
+        raise HTTPException(400, "A shared secret is required")
+
+
+POLICY_FIELDS = ["name", "description", "is_default", "allowed_methods", "first_factor", "radius_mode", "auto_push", "push_timeout",
+                 "no_credential_action", "grace_until", "lockout_threshold", "lockout_minutes", "allow_self_enroll", "max_credentials",
+                 "remember_device_days", "temp_code_max_hours"]
+crud("policies", m.Policy, POLICY_FIELDS, guard=_policy_guard)
+crud("groups", m.Group, ["name", "description", "policy_id", "ldap_group_dn"])
+crud("radius-clients", m.RadiusClient, ["name", "address", "nas_type", "description", "policy_id", "enabled", "created_at"],
+     {"secret": "secret_enc"}, guard=_client_guard)
+crud("directories", m.Directory, ["name", "kind", "url", "start_tls", "verify_tls", "bind_dn", "base_dn", "user_filter", "sync_filter",
+                                  "username_attr", "email_attr", "phone_attr", "display_attr", "required_group_dn", "auto_provision",
+                                  "enabled", "priority", "last_sync_at", "last_sync_result"], {"bind_password": "bind_password_enc"})
+
+
+@router.post("/radius-clients/{oid}/reveal-secret")
+def reveal_secret(oid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    c = db.get(m.RadiusClient, oid) or _404()
+    _log(db, s, request, "radius_secret_revealed", c.name)
+    db.commit()
+    return {"secret": decrypt(c.secret_enc)}
+
+
+@router.get("/radius-clients/generate-secret")
+def gen_secret(s=Depends(admin)):
+    return {"secret": random_token(24)}
+
+
+class DirTestIn(BaseModel):
+    username: str = ""
+
+
+@router.post("/directories/{oid}/test")
+def test_directory(oid: int, body: DirTestIn, db: Session = Depends(get_db), s=Depends(admin)):
+    d = db.get(m.Directory, oid) or _404()
+    return directory.test(d, body.username)
+
+
+@router.post("/directories/{oid}/sync")
+def sync_directory(oid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    d = db.get(m.Directory, oid) or _404()
+    res = directory.sync(db, d)
+    _log(db, s, request, "directory_synced", f"{d.name}: {res['message']}")
+    db.commit()
+    return res
+
+
+# ---------------- hardware token inventory ----------------
+
+@router.get("/tokens")
+def tokens(state: str = "all", q: str = "", db: Session = Depends(get_db), s=Depends(reader)):
+    stmt = select(m.Credential).where(m.Credential.type == m.CRED_HARDWARE)
+    if state == "unassigned":
+        stmt = stmt.where(m.Credential.user_id.is_(None))
+    elif state == "assigned":
+        stmt = stmt.where(m.Credential.user_id.is_not(None))
+    if q:
+        stmt = stmt.where(m.Credential.serial.ilike(f"%{q}%"))
+    out = []
+    for c in db.scalars(stmt.order_by(m.Credential.serial).limit(1000)):
+        d = cs.serialize(c)
+        d["username"] = c.user.username if c.user else None
+        d["user_id"] = c.user_id
+        d["model"] = c.data.get("model", "")
+        out.append(d)
+    return out
+
+
+@router.post("/tokens/import")
+async def import_tokens(file: UploadFile, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    """CSV: serial,secret[,format(hex|base32)][,type(hotp|totp)][,digits][,period][,algorithm][,model]"""
+    text = (await file.read()).decode("utf-8-sig")
+    created, errors = 0, []
+    rows = list(csv.reader(io.StringIO(text)))
+    if rows and rows[0] and rows[0][0].strip().lower() == "serial":
+        rows = rows[1:]
+    for i, r in enumerate(rows, start=1):
+        if not r or not r[0].strip():
+            continue
+        try:
+            sp = db.begin_nested()
+            r = [x.strip() for x in r] + [""] * 8
+            ser, secret, fmt, typ, digits, period, alg, model = r[:8]
+            alg = (alg or "SHA1").upper()
+            if alg not in DIGESTS:
+                raise ValueError("bad algorithm")
+            typ = (typ or "totp").lower()
+            c = m.Credential(type=m.CRED_HARDWARE, serial=ser.upper(), name=model or "Hardware token", status="active",
+                             secret_enc=encrypt(normalize_secret(secret, fmt or "auto")), algorithm=alg, digits=int(digits or 6),
+                             period=0 if typ == "hotp" else int(period or 30), data={"model": model})
+            db.add(c)
+            sp.commit()
+            created += 1
+        except Exception as e:  # noqa: BLE001
+            sp.rollback()
+            errors.append(f"row {i}: {e.__class__.__name__}: {str(e)[:80]}")
+    _log(db, s, request, "tokens_imported", f"{created} tokens")
+    db.commit()
+    return {"created": created, "errors": errors[:50]}
+
+
+@router.delete("/tokens/{cid}")
+def delete_token(cid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    c = db.get(m.Credential, cid) or _404()
+    if c.type != m.CRED_HARDWARE or c.user_id:
+        raise HTTPException(400, "Unassign the token from its user first")
+    _log(db, s, request, "token_deleted", c.serial)
+    db.delete(c)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------- staff accounts ----------------
+
+class StaffIn(BaseModel):
+    username: str | None = None
+    display_name: str | None = None
+    email: str | None = None
+    role: str | None = None
+    password: str | None = None
+    active: bool | None = None
+
+
+def _staff_out(x: m.StaffUser) -> dict:
+    return {"id": x.id, "username": x.username, "display_name": x.display_name, "email": x.email, "role": x.role, "active": x.active,
+            "mfa_enrolled": x.mfa_enrolled, "last_login_at": x.last_login_at, "created_at": x.created_at}
+
+
+@router.get("/staff")
+def list_staff(db: Session = Depends(get_db), s=Depends(admin)):
+    return [_staff_out(x) for x in db.scalars(select(m.StaffUser).order_by(m.StaffUser.username))]
+
+
+@router.post("/staff")
+def create_staff(body: StaffIn, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    if not body.username or not body.password or len(body.password) < 12:
+        raise HTTPException(400, "Username and a password of at least 12 characters are required")
+    if body.role not in m.ROLES:
+        raise HTTPException(400, "Invalid role")
+    x = m.StaffUser(username=body.username.strip(), display_name=body.display_name or "", email=body.email or "", role=body.role,
+                    password_hash=hash_password(body.password), must_change_password=True)
+    db.add(x)
+    _commit(db)
+    _log(db, s, request, "staff_created", f"{x.username} ({x.role})")
+    db.commit()
+    return _staff_out(x)
+
+
+@router.patch("/staff/{sid}")
+def update_staff(sid: int, body: StaffIn, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    x = db.get(m.StaffUser, sid) or _404()
+    data = body.model_dump(exclude_unset=True)
+    if "role" in data and data["role"] not in m.ROLES:
+        raise HTTPException(400, "Invalid role")
+    if x.id == s.id and (data.get("active") is False or data.get("role", "superadmin") != "superadmin"):
+        raise HTTPException(400, "You can't demote or disable your own account")
+    for f in ("display_name", "email", "role", "active"):
+        if f in data and data[f] is not None:
+            setattr(x, f, data[f])
+    if data.get("password"):
+        x.password_hash = hash_password(data["password"])
+        x.must_change_password = True
+        x.failed_attempts = 0
+    _log(db, s, request, "staff_updated", x.username)
+    db.commit()
+    return _staff_out(x)
+
+
+@router.post("/staff/{sid}/reset-mfa")
+def reset_staff_mfa(sid: int, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    x = db.get(m.StaffUser, sid) or _404()
+    x.mfa_enrolled, x.totp_secret_enc, x.totp_last_step = False, "", 0
+    _log(db, s, request, "staff_mfa_reset", x.username)
+    db.commit()
+    return _staff_out(x)
+
+
+@router.delete("/staff/{sid}")
+def delete_staff(sid: int, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    x = db.get(m.StaffUser, sid) or _404()
+    if x.id == s.id:
+        raise HTTPException(400, "You can't delete yourself")
+    _log(db, s, request, "staff_deleted", x.username)
+    db.delete(x)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------- API keys ----------------
+
+class KeyIn(BaseModel):
+    name: str
+    scopes: list[str] = ["radius"]
+
+
+@router.get("/api-keys")
+def list_keys(db: Session = Depends(get_db), s=Depends(admin)):
+    return [{"id": k.id, "name": k.name, "prefix": k.prefix, "scopes": k.scopes, "created_by": k.created_by, "created_at": k.created_at,
+             "last_used_at": k.last_used_at, "revoked": k.revoked} for k in db.scalars(select(m.ApiKey).order_by(m.ApiKey.id))]
+
+
+@router.post("/api-keys")
+def create_key(body: KeyIn, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    key = "omfa_" + random_token(30)
+    k = m.ApiKey(name=body.name, prefix=key[:12], key_hash=lookup_hash(key), scopes=body.scopes, created_by=s.username)
+    db.add(k)
+    _log(db, s, request, "api_key_created", body.name)
+    db.commit()
+    return {"id": k.id, "key": key}
+
+
+@router.post("/api-keys/{kid}/revoke")
+def revoke_key(kid: int, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
+    k = db.get(m.ApiKey, kid) or _404()
+    k.revoked = True
+    _log(db, s, request, "api_key_revoked", k.name)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------- settings ----------------
+
+@router.get("/settings")
+def get_settings_all(db: Session = Depends(get_db), s=Depends(admin)):
+    return {k: settings_store.get(db, k, reveal=False) for k in settings_store.DEFAULTS}
+
+
+@router.put("/settings/{key}")
+def put_setting(key: str, value: dict, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if key not in settings_store.DEFAULTS:
+        raise HTTPException(404, "Unknown settings section")
+    res = settings_store.put(db, key, value)
+    _log(db, s, request, "settings_updated", key)
+    db.commit()
+    return res
+
+
+class TestMsgIn(BaseModel):
+    to: str
+
+
+@router.post("/settings/test/{kind}")
+def test_delivery(kind: str, body: TestMsgIn, db: Session = Depends(get_db), s=Depends(admin)):
+    try:
+        if kind == "sms":
+            providers.send_sms(db, body.to, "123456")
+        elif kind == "voice":
+            providers.send_voice(db, body.to, "123456")
+        elif kind == "email":
+            providers.send_email(db, body.to, "OpenMFA test message", "Email delivery from OpenMFA is working.")
+        else:
+            raise HTTPException(404)
+    except providers.DeliveryError as e:
+        return {"ok": False, "message": str(e)}
+    return {"ok": True, "message": "Sent"}
+
+
+# ---------------- audit / reports ----------------
+
+def _audit_query(q: str, category: str, result: str, username: str, days: int):
+    stmt = select(m.AuditEvent).where(m.AuditEvent.ts >= m.utcnow() - timedelta(days=days))
+    if category:
+        stmt = stmt.where(m.AuditEvent.category == category)
+    if result:
+        stmt = stmt.where(m.AuditEvent.result == result)
+    if username:
+        stmt = stmt.where(m.AuditEvent.username == username)
+    if q:
+        like = f"%{q}%"
+        stmt = stmt.where(or_(m.AuditEvent.action.ilike(like), m.AuditEvent.username.ilike(like), m.AuditEvent.actor.ilike(like),
+                              m.AuditEvent.detail.ilike(like), m.AuditEvent.source_ip.ilike(like), m.AuditEvent.client.ilike(like)))
+    return stmt.order_by(m.AuditEvent.ts.desc())
+
+
+AUDIT_COLS = ["ts", "category", "action", "result", "actor_type", "actor", "username", "method", "source_ip", "client", "detail"]
+
+
+@router.get("/audit")
+def audit_log(q: str = "", category: str = "", result: str = "", username: str = "", days: int = 30, offset: int = 0, limit: int = 100,
+              db: Session = Depends(get_db), s=Depends(reader)):
+    stmt = _audit_query(q, category, result, username, days)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    items = db.scalars(stmt.offset(offset).limit(min(limit, 500))).all()
+    return {"total": total, "items": [{c: getattr(e, c) for c in ["id", *AUDIT_COLS]} for e in items]}
+
+
+@router.get("/audit/export.csv")
+def audit_export(q: str = "", category: str = "", result: str = "", username: str = "", days: int = 30, db: Session = Depends(get_db), s=Depends(reader)):
+    stmt = _audit_query(q, category, result, username, days).limit(100000)
+
+    def gen():
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(AUDIT_COLS)
+        yield buf.getvalue()
+        for e in db.scalars(stmt):
+            buf.seek(0)
+            buf.truncate()
+            w.writerow([getattr(e, c) for c in AUDIT_COLS])
+            yield buf.getvalue()
+
+    return StreamingResponse(gen(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=openmfa-audit.csv"})
+
+
+@router.get("/reports/users.csv")
+def users_report(db: Session = Depends(get_db), s=Depends(reader)):
+    """Credential inventory per user (VIP 'User credential report')."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["username", "display_name", "email", "status", "locked", "source", "credential_types", "credential_serials", "last_auth_at"])
+    for u in db.scalars(select(m.User).order_by(m.User.username)):
+        act = [c for c in u.credentials if c.status == "active"]
+        w.writerow([u.username, u.display_name, u.email, u.status, u.locked, u.source, " ".join(sorted({c.type for c in act})),
+                    " ".join(c.serial for c in act), u.last_auth_at or ""])
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=openmfa-users.csv"})
+
