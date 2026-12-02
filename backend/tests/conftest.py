@@ -9,6 +9,7 @@ os.environ["OPENMFA_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["OPENMFA_SECRET_KEY"] = "test-secret-key-for-unit-tests-only-1234"
 os.environ["OPENMFA_RADIUS_API_KEY"] = "radius-test-key"
 os.environ["OPENMFA_ADMIN_PASSWORD"] = "Bootstrap!Pass123"
+os.environ["OPENMFA_TRUSTED_PROXIES"] = "*"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pyotp  # noqa: E402

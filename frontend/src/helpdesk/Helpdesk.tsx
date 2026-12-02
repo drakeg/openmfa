@@ -180,6 +180,7 @@ export function UserDetail({ base }: { base: string }) {
 function VerifyIdentity({ user, creds, onClose }: { user: any; creds: any[]; onClose: () => void }) {
   const types = new Set(creds.filter((c) => c.status === "active").map((c) => c.type));
   const [state, setState] = useState<"" | "waiting" | "sent" | "ok" | "bad">("");
+  const [number, setNumber] = useState<number | null>(null);
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   async function push() {
@@ -187,6 +188,7 @@ function VerifyIdentity({ user, creds, onClose }: { user: any; creds: any[]; onC
     try {
       const r = await api(`/api/helpdesk/users/${user.id}/verify-identity`, { realm: "staff", body: { method: "push" } });
       setState("waiting");
+      setNumber(r.number ?? null);
       const t = window.setInterval(async () => {
         const s = await api(`/api/helpdesk/users/${user.id}/push/${r.push_id}`, { realm: "staff" });
         if (s.status !== "pending") { window.clearInterval(t); setState(s.status === "approved" ? "ok" : "bad"); }
@@ -207,7 +209,7 @@ function VerifyIdentity({ user, creds, onClose }: { user: any; creds: any[]; onC
         <Err e={err} />
         {state === "ok" && <div className="alert ok"><b>Identity verified.</b> You can proceed with the request.</div>}
         {state === "bad" && <div className="alert err"><b>Not verified.</b> The request was denied, expired, or the code was wrong.</div>}
-        {state === "waiting" && <div className="alert info row"><span className="pulse"><Icon n="bell" /></span>Waiting for the user to approve on their phone…</div>}
+        {state === "waiting" && <div className="alert info row"><span className="pulse"><Icon n="bell" /></span>{number !== null ? <>Read the caller this number to tap: <b style={{ fontSize: 20, marginLeft: 6 }}>{number}</b></> : "Waiting for the user to approve on their phone…"}</div>}
         <div className="row wrap">
           {types.has("push") && <button className="btn" onClick={push}>Send push</button>}
           {types.has("sms") && <button className="btn" onClick={() => send("sms")}>Text a code</button>}

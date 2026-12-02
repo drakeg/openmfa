@@ -1,0 +1,70 @@
+"""Background housekeeping: purge expired state and run scheduled directory syncs.
+
+Runs in every API worker; on PostgreSQL an advisory lock makes sure only one worker does
+the work per tick. SQLite deployments run a single process anyway.
+"""
+import logging
+import threading
+from datetime import timedelta
+
+from sqlalchemy import delete, select, text
+
+from .. import models as m
+from ..db import SessionLocal, engine
+from . import audit, directory
+
+log = logging.getLogger("openmfa.scheduler")
+TICK_SECONDS = 60
+LOCK_ID = 7342001
+_stop = threading.Event()
+
+
+def cleanup(db) -> dict:
+    now = m.utcnow()
+    res = {
+        "radius_states": db.execute(delete(m.RadiusState).where(m.RadiusState.expires_at < now)).rowcount,
+        "push_requests": db.execute(delete(m.PushRequest).where(m.PushRequest.expires_at < now - timedelta(days=7))).rowcount,
+        "otp_challenges": db.execute(delete(m.OtpChallenge).where(m.OtpChallenge.expires_at < now - timedelta(days=1))).rowcount,
+        "temp_codes": db.execute(delete(m.TempCode).where(m.TempCode.expires_at < now - timedelta(days=30))).rowcount,
+        "enrollment_tokens": db.execute(delete(m.EnrollmentToken).where(m.EnrollmentToken.expires_at < now - timedelta(days=7))).rowcount,
+    }
+    return res
+
+
+def due_syncs(db) -> list[m.Directory]:
+    now = m.utcnow()
+    out = []
+    for d in db.scalars(select(m.Directory).where(m.Directory.enabled.is_(True), m.Directory.sync_interval_minutes > 0)):
+        if not d.last_sync_at or d.last_sync_at + timedelta(minutes=d.sync_interval_minutes) <= now:
+            out.append(d)
+    return out
+
+
+def tick() -> None:
+    with SessionLocal() as db:
+        if engine.dialect.name == "postgresql":
+            got = db.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": LOCK_ID}).scalar()
+            if not got:
+                return
+        cleanup(db)
+        for d in due_syncs(db):
+            r = directory.sync(db, d)
+            audit.record(db, "system", "directory_synced", result="success" if r["ok"] else "failure", detail=f"{d.name} (scheduled): {r['message']}")
+        db.commit()
+
+
+def _loop() -> None:
+    while not _stop.wait(TICK_SECONDS):
+        try:
+            tick()
+        except Exception:  # noqa: BLE001  housekeeping must never kill the worker
+            log.exception("scheduler tick failed")
+
+
+def start() -> None:
+    _stop.clear()
+    threading.Thread(target=_loop, name="openmfa-scheduler", daemon=True).start()
+
+
+def stop() -> None:
+    _stop.set()

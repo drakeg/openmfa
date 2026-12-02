@@ -26,7 +26,24 @@ services:
       OPENMFA_ADMIN_PASSWORD: ${OPENMFA_ADMIN_PASSWORD:?set in .env}
       OPENMFA_PUBLIC_URL: ${OPENMFA_PUBLIC_URL:-http://localhost:8080}
       OPENMFA_ISSUER: ${OPENMFA_ISSUER:-OpenMFA}
+      # Only these addresses may set X-Forwarded-For (the Caddy container / your load balancer)
+      OPENMFA_TRUSTED_PROXIES: ${OPENMFA_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12}
     ports: ["${OPENMFA_HTTP_PORT:-8080}:8000"]
+
+  # HTTPS reverse proxy (needed for phones to pair the Authenticator):
+  #   docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [openmfa]
+    environment:
+      OPENMFA_DOMAIN: ${OPENMFA_DOMAIN:-localhost}
+      OPENMFA_TLS: ${OPENMFA_TLS:-internal}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
 
   freeradius:
     build: ./deploy/freeradius
@@ -43,3 +60,4 @@ services:
 
 volumes:
   dbdata:
+  caddydata:

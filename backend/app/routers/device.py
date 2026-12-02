@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..db import get_db
-from ..services import audit, authflow, settings_store
+from ..services import audit, authflow, notify, settings_store
 from ..services import credentials as cs
 
 router = APIRouter(prefix="/api/device", tags=["device"])
@@ -30,6 +30,8 @@ class SignedIn(BaseModel):
     signature: str
     push_id: str = ""
     decision: str = ""
+    choice: int | None = None
+    subscription: dict | None = None
 
 
 @router.post("/pair")
@@ -64,7 +66,8 @@ def pending(body: SignedIn, db: Session = Depends(get_db)):
     ).all()
     return {
         "username": c.user.username,
-        "requests": [{"id": p.id, "context": p.context, "created_at": p.created_at, "expires_in": int((p.expires_at - now).total_seconds())} for p in prs],
+        "requests": [{"id": p.id, "context": p.context, "created_at": p.created_at, "choices": p.choices or [],
+                      "expires_in": int((p.expires_at - now).total_seconds())} for p in prs],
     }
 
 
@@ -72,22 +75,49 @@ def pending(body: SignedIn, db: Session = Depends(get_db)):
 def respond(body: SignedIn, db: Session = Depends(get_db)):
     if body.decision not in ("approve", "deny"):
         raise HTTPException(400, "decision must be approve or deny")
-    c = _verify(db, body, f"{body.push_id}|{body.decision}|{body.ts}")
     pr = db.get(m.PushRequest, body.push_id)
+    msg = f"{body.push_id}|{body.decision}|{body.ts}"
+    if pr and pr.number is not None and body.decision == "approve":
+        msg = f"{body.push_id}|approve|{body.choice}|{body.ts}"
+    c = _verify(db, body, msg)
     if not pr or pr.user_id != c.user_id:
         raise HTTPException(404, "Request not found")
     if pr.status != "pending" or pr.expires_at < m.utcnow():
         raise HTTPException(409, "This request already expired")
-    pr.status = "approved" if body.decision == "approve" else "denied"
+    wrong_number = pr.number is not None and body.decision == "approve" and body.choice != pr.number
+    pr.status = "approved" if body.decision == "approve" and not wrong_number else "denied"
     pr.responded_at = m.utcnow()
     pr.responded_credential_id = c.id
     c.last_used_at = m.utcnow()
     audit.record(db, "auth", "push_" + pr.status, result="success" if pr.status == "approved" else "failure",
                  actor_type="user", actor=c.user.username, username=c.user.username, method="push",
                  client=str(pr.context.get("app", "")), source_ip=str(pr.context.get("ip", "")),
-                 detail="user reported fraud" if body.decision == "deny" else "")
+                 detail="wrong number selected" if wrong_number else ("user reported fraud" if body.decision == "deny" else ""))
     db.commit()
-    return {"status": pr.status}
+    if pr.status == "denied":
+        notify.alert("push_denied", f"Push denied by {c.user.username}",
+                     f"{c.user.username} {'picked the wrong number on' if wrong_number else 'denied'} a sign-in request from "
+                     f"{pr.context.get('app', '?')} ({pr.context.get('ip', 'unknown IP')}). This may be an attacker with their password.")
+    return {"status": pr.status, "wrong_number": wrong_number}
+
+
+@router.get("/vapid-public-key")
+def vapid_key(db: Session = Depends(get_db)):
+    k = notify.public_key(db)
+    db.commit()
+    return {"public_key": k}
+
+
+@router.post("/subscribe")
+def subscribe(body: SignedIn, db: Session = Depends(get_db)):
+    """Store the browser's Web Push subscription so sign-in requests notify the phone."""
+    c = _verify(db, body, f"subscribe|{body.credential_id}|{body.ts}")
+    sub = body.subscription or {}
+    if not str(sub.get("endpoint", "")).startswith("https://") or "keys" not in sub:
+        raise HTTPException(400, "Invalid push subscription")
+    c.data = {**c.data, "webpush": {"endpoint": sub["endpoint"], "keys": sub["keys"]}}
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/unpair")

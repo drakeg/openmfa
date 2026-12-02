@@ -15,6 +15,8 @@ DEFAULTS: dict[str, dict] = {
     "sms": {"provider": "console", "twilio_sid": "", "twilio_token": "", "twilio_from": "", "message": "{org} security code: {code}"},
     "email": {"provider": "console", "host": "", "port": 587, "username": "", "password": "", "from_addr": "", "starttls": True},
     "enrollment": {"invite_hours": 72, "issuer": "OpenMFA"},
+    "alerts": {"emails": "", "webhook_url": "", "on_push_denied": True, "on_lockout": True, "on_staff_login_failure": True, "on_temp_code": False},
+    "syslog": {"enabled": False, "host": "", "port": 514, "protocol": "udp", "format": "rfc5424"},
 }
 SECRET_FIELDS = {"sms": ["twilio_token"], "email": ["password"]}
 

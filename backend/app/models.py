@@ -35,6 +35,8 @@ class Policy(Base):
     # RADIUS second-factor mode: "challenge" (Access-Challenge), "append" (password+code), "both"
     radius_mode: Mapped[str] = mapped_column(String(20), default="both")
     auto_push: Mapped[bool] = mapped_column(Boolean, default=False)  # send push immediately if user has one
+    push_number_match: Mapped[bool] = mapped_column(Boolean, default=False)  # user must pick the number shown at sign-in
+    enroll_requires_invite: Mapped[bool] = mapped_column(Boolean, default=False)  # no password-only self-enrollment
     push_timeout: Mapped[int] = mapped_column(Integer, default=25)
     # What to do with valid users who have no credential: "reject" | "allow" (grace) | "allow_until"
     no_credential_action: Mapped[str] = mapped_column(String(20), default="reject")
@@ -55,6 +57,8 @@ class Group(Base):
     description: Mapped[str] = mapped_column(String(500), default="")
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
     ldap_group_dn: Mapped[str] = mapped_column(String(500), default="")
+    # RADIUS attributes added to Access-Accept for members, e.g. {"Class": "vpn-admins", "Filter-Id": "full"}
+    reply_attributes: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Directory(Base):
@@ -78,6 +82,7 @@ class Directory(Base):
     auto_provision: Mapped[bool] = mapped_column(Boolean, default=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=10)
+    sync_interval_minutes: Mapped[int] = mapped_column(Integer, default=0)  # 0 = manual only
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_sync_result: Mapped[str] = mapped_column(String(500), default="")
 
@@ -163,6 +168,8 @@ class PushRequest(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|approved|denied|expired
     context: Mapped[dict] = mapped_column(JSON, default=dict)
+    number: Mapped[int | None] = mapped_column(Integer, nullable=True)  # number matching: correct answer
+    choices: Mapped[list] = mapped_column(JSON, default=list)  # number matching: options shown on the phone
     responded_credential_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
@@ -178,6 +185,7 @@ class RadiusState(Base):
     client_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     rounds: Mapped[int] = mapped_column(Integer, default=0)
+    push_id: Mapped[str | None] = mapped_column(String(40), nullable=True)  # number-match push awaiting approval
 
 
 class RadiusClient(Base):

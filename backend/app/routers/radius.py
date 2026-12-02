@@ -79,6 +79,19 @@ def accept(msg: str = "") -> dict:
     return d
 
 
+SAFE_ATTR = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def accept_for(user: m.User, msg: str = "") -> dict:
+    """Access-Accept plus the user's group reply attributes (Class, Filter-Id, VLAN, ...)."""
+    d = accept(msg)
+    attrs = (user.group.reply_attributes if user.group else None) or {}
+    for k, v in attrs.items():
+        if k and set(k) <= SAFE_ATTR and k not in ("Response-Packet-Type", "Auth-Type", "State"):
+            d[f"reply:{k}"] = v
+    return d
+
+
 def reject(msg: str = "Authentication failed") -> dict:
     return {"control:Response-Packet-Type": "Access-Reject", "reply:Reply-Message": msg}
 
@@ -138,28 +151,41 @@ class Ctx:
         return {"source_ip": self.calling or self.ip, "client": self.client, "actor_type": "radius", "actor": self.client or "radius"}
 
 
-def do_push(db: Session, user: m.User, policy: m.Policy, ctx: Ctx) -> bool:
-    if not authflow.active_creds(user, policy, [m.CRED_PUSH]):
-        return False
-    pr = authflow.create_push(db, user, {"app": ctx.client or "RADIUS", "ip": ctx.calling or ctx.ip, "type": "radius"}, policy.push_timeout)
-    db.commit()
-    status = authflow.wait_push(pr.id, policy.push_timeout)
+def push_ctx(ctx: Ctx) -> dict:
+    return {"app": ctx.client or "RADIUS", "ip": ctx.calling or ctx.ip, "type": "radius"}
+
+
+def finish_push(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, push_id: str, timeout: int) -> dict:
+    status = authflow.wait_push(push_id, max(1, timeout))
     db.expire_all()
-    return status == "approved"
+    if status == "approved":
+        authflow.register_success(user)
+        audit.record(db, "auth", "radius_auth", username=user.username, method="push", **ctx.kw())
+        db.commit()
+        return accept_for(user, "Push approved")
+    authflow.register_failure(db, user, policy, **ctx.kw())
+    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method="push", detail=f"push {status}", **ctx.kw())
+    db.commit()
+    return reject("Push was denied or timed out")
 
 
 def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ctx: Ctx, state: m.RadiusState | None) -> dict:
     word = response.strip().lower()
+    # second round of a number-matching push: wait for the phone
+    if state and state.push_id:
+        pr = db.get(m.PushRequest, state.push_id)
+        remaining = int((pr.expires_at - m.utcnow()).total_seconds()) if pr else 0
+        return finish_push(db, user, policy, ctx, state.push_id, remaining)
     if word in PUSH_WORDS and authflow.active_creds(user, policy, [m.CRED_PUSH]):
-        if do_push(db, user, policy, ctx):
-            authflow.register_success(user)
-            audit.record(db, "auth", "radius_auth", username=user.username, method="push", **ctx.kw())
+        pr = authflow.create_push(db, user, push_ctx(ctx), policy.push_timeout, number_match=policy.push_number_match)
+        if pr.number is not None:
+            st = state or new_state(db, user)
+            st.push_id = pr.id
+            st.expires_at = pr.expires_at
             db.commit()
-            return accept("Push approved")
-        authflow.register_failure(db, user, policy, **ctx.kw())
-        audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method="push", detail="push denied or timed out", **ctx.kw())
+            return challenge(st.id, f"Push sent. In the Authenticator tap {pr.number}, then press Enter here.")
         db.commit()
-        return reject("Push was denied or timed out")
+        return finish_push(db, user, policy, ctx, pr.id, policy.push_timeout)
     for words, typ in ((SMS_WORDS, m.CRED_SMS), (VOICE_WORDS, m.CRED_VOICE)):
         if word in words:
             creds = authflow.active_creds(user, policy, [typ])
@@ -177,7 +203,7 @@ def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ct
         authflow.register_success(user)
         audit.record(db, "auth", "radius_auth", username=user.username, method=method, **ctx.kw())
         db.commit()
-        return accept()
+        return accept_for(user)
     authflow.register_failure(db, user, policy, **ctx.kw())
     audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="invalid security code", **ctx.kw())
     if state and state.rounds < MAX_ROUNDS and not user.locked:
@@ -266,7 +292,7 @@ def authenticate(db: Session, body: dict) -> dict:
             authflow.register_success(user)
             audit.record(db, "auth", "radius_auth", username=user.username, method="grace", detail="no credential; allowed by policy", **ctx.kw())
             db.commit()
-            return accept("Please enroll a sign-in method in the self-service portal")
+            return accept_for(user, "Please enroll a sign-in method in the self-service portal")
         audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="no credential enrolled", **ctx.kw())
         db.commit()
         return reject("No sign-in method enrolled. Contact the help desk.")

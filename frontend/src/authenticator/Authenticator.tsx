@@ -27,6 +27,20 @@ const save = (a: Stored) => tx("readwrite", (s) => s.put(a));
 const drop = (id: number) => tx("readwrite", (s) => s.delete(id));
 
 const b64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+async function subscribeAll(accounts: Stored[]) {
+  const reg = await navigator.serviceWorker.ready;
+  const { public_key } = await api("/api/device/vapid-public-key");
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(public_key) });
+  const json = sub.toJSON();
+  for (const a of accounts) {
+    const ts = Math.floor(Date.now() / 1000);
+    await api("/api/device/subscribe", { body: { credential_id: a.credential_id, ts, subscription: json, signature: await sign(a.key.privateKey, `subscribe|${a.credential_id}|${ts}`) } });
+  }
+}
 async function sign(key: CryptoKey, msg: string) {
   return b64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(msg)));
 }
@@ -38,6 +52,21 @@ export default function Authenticator() {
   const [err, setErr] = useState("");
   const [done, setDone] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notif, setNotif] = useState<string>(() => (pushSupported() ? Notification.permission : "unsupported"));
+
+  async function enableNotifications(list = accounts) {
+    if (!pushSupported() || !list.length) return;
+    try {
+      const perm = await Notification.requestPermission();
+      setNotif(perm);
+      if (perm === "granted") await subscribeAll(list);
+    } catch {
+      setNotif("unsupported");
+    }
+  }
+  useEffect(() => {
+    if (notif === "granted" && accounts.length) subscribeAll(accounts).catch(() => setNotif("unsupported"));
+  }, [accounts, notif]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -76,7 +105,9 @@ export default function Authenticator() {
       const r = await api<Account>("/api/device/pair", { body: { token: pairToken, public_key: pub, device_name: device } });
       const acct = { ...r, key };
       await save(acct);
-      setAccounts(await loadAll());
+      const all = await loadAll();
+      setAccounts(all);
+      if (pushSupported() && Notification.permission !== "denied") enableNotifications(all);
       setPairToken("");
       history.replaceState(null, "", "/authenticator");
       setDone(`Paired. You'll approve ${r.org} sign-ins here.`);
@@ -87,11 +118,12 @@ export default function Authenticator() {
     }
   }
 
-  async function respond(acct: Stored, req: any, decision: "approve" | "deny") {
+  async function respond(acct: Stored, req: any, decision: "approve" | "deny", choice?: number) {
     const ts = Math.floor(Date.now() / 1000);
+    const msg = choice !== undefined ? `${req.id}|approve|${choice}|${ts}` : `${req.id}|${decision}|${ts}`;
     try {
-      await api("/api/device/respond", { body: { credential_id: acct.credential_id, push_id: req.id, decision, ts, signature: await sign(acct.key.privateKey, `${req.id}|${decision}|${ts}`) } });
-      setDone(decision === "approve" ? "Approved" : "Denied and reported to your administrator");
+      const r = await api("/api/device/respond", { body: { credential_id: acct.credential_id, push_id: req.id, decision, choice, ts, signature: await sign(acct.key.privateKey, msg) } });
+      setDone(r.wrong_number ? "That wasn't the number shown. The sign-in was blocked." : decision === "approve" ? "Approved" : "Denied and reported to your administrator");
       setTimeout(() => setDone(""), 3000);
     } catch (e: any) {
       setErr(e.message);
@@ -131,17 +163,40 @@ export default function Authenticator() {
               <dt>Expires</dt><dd>in {req.expires_in}s</dd>
             </dl>
             <p className="small muted">Only approve if you're signing in right now.</p>
-            <div className="grid g2">
-              <button className="btn lg danger" onClick={() => respond(acct, req, "deny")}><Icon n="x" />Deny</button>
-              <button className="btn lg primary" onClick={() => respond(acct, req, "approve")}><Icon n="check" />Approve</button>
-            </div>
+            {req.choices?.length ? (
+              <>
+                <b>Tap the number shown on your sign-in screen</b>
+                <div className="grid g3">
+                  {req.choices.map((c: number) => <button key={c} className="btn lg" style={{ fontSize: 26, padding: "16px 0" }} onClick={() => respond(acct, req, "approve", c)}>{c}</button>)}
+                </div>
+                <button className="btn danger block" onClick={() => respond(acct, req, "deny")}><Icon n="x" />It wasn't me — deny</button>
+              </>
+            ) : (
+              <div className="grid g2">
+                <button className="btn lg danger" onClick={() => respond(acct, req, "deny")}><Icon n="x" />Deny</button>
+                <button className="btn lg primary" onClick={() => respond(acct, req, "approve")}><Icon n="check" />Approve</button>
+              </div>
+            )}
           </div>
         ))}
 
         {!pairToken && accounts.length > 0 && requests.length === 0 && (
           <div style={{ textAlign: "center", padding: "40px 0", color: "#8ea0d6" }}>
             <div className="pulse"><Icon n="shield" size={44} /></div>
-            <p>No pending requests. Keep this app open while you sign in.</p>
+            <p>No pending requests.{notif === "granted" ? " You'll get a notification when one arrives." : " Keep this app open while you sign in."}</p>
+          </div>
+        )}
+
+        {accounts.length > 0 && notif !== "granted" && (
+          <div className="card stack">
+            <b>Get notified of sign-in requests</b>
+            {notif === "unsupported" ? (
+              <p className="small muted">This browser can't receive notifications. On iPhone, tap Share → <b>Add to Home Screen</b>, then open the Authenticator from your home screen. Until then, keep this page open while you sign in.</p>
+            ) : notif === "denied" ? (
+              <p className="small muted">Notifications are blocked for this site. Allow them in your browser or phone settings.</p>
+            ) : (
+              <button className="btn primary" onClick={() => enableNotifications()}>Turn on notifications</button>
+            )}
           </div>
         )}
 

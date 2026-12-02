@@ -8,6 +8,14 @@ OpenMFA ships a FreeRADIUS 3.2 image (`deploy/freeradius`) that uses `rlm_rest` 
 * `sites-available/openmfa` — virtual server. `authorize` sets `Auth-Type := openmfa` and adds `FreeRADIUS-Client-Shortname`, `FreeRADIUS-Client-IP-Address` and the API key (`Tmp-String-9`, because rlm_rest 3.2 can't send custom headers). `authenticate` maps the API decision to `handled` (challenge), `ok` or `reject`, and **fails closed**.
 * `clients.conf` — a localhost client plus `$INCLUDE openmfa-clients.conf`, which the entrypoint fills from `GET /api/radius/clients.conf` every 30 s. FreeRADIUS 3 reads clients only at startup, so a change triggers a validated restart (about 1 s).
 
+## Number matching over RADIUS
+
+With **Number matching** on in the policy, typing `1` (or with auto-push) returns a second challenge such as *"Push sent. In the Authenticator tap 47, then press Enter here."* The user taps 47 on the phone, then presses Enter (an empty response, which the virtual server allows when a `State` is present). Your device must support multi-round challenges; most VPNs do.
+
+## Reply attributes
+
+Set **Groups → RADIUS reply attributes** (for example `Class = vpn-admins`, `Filter-Id = full-access`, `Tunnel-Private-Group-Id = 20`) to send them on Access-Accept for group members. Names must exist in the FreeRADIUS dictionary.
+
 ## Using your own FreeRADIUS server
 
 1. `apt install freeradius freeradius-rest`

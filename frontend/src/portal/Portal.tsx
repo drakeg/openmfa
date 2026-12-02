@@ -146,12 +146,14 @@ function TestMethod({ cred, onClose }: { cred: any; onClose: () => void }) {
   const [result, setResult] = useState<"" | "ok" | "bad">("");
   const [err, setErr] = useState("");
   const [status, setStatus] = useState("");
+  const [number, setNumber] = useState<number | null>(null);
   const sendable = ["sms", "voice", "push"].includes(cred.type);
   useEffect(() => {
     if (!sendable) return;
     api(`/api/portal/credentials/${cred.id}/send`, { realm: "user", method: "POST" }).then((r) => {
       if (!r.push_id) return setStatus("sent");
       setStatus("waiting");
+      setNumber(r.number ?? null);
       const t = window.setInterval(async () => {
         const s = await api(`/api/portal/push/${r.push_id}`, { realm: "user" });
         if (s.status !== "pending") { window.clearInterval(t); setResult(s.status === "approved" ? "ok" : "bad"); setStatus(s.status); }
@@ -169,7 +171,7 @@ function TestMethod({ cred, onClose }: { cred: any; onClose: () => void }) {
         {result === "ok" && <div className="alert ok">It works. This method is ready to use.</div>}
         {result === "bad" && <div className="alert err">{cred.type === "push" ? `The request was ${status}.` : "That code didn't match."}</div>}
         {cred.type === "push" ? (
-          !result && <div className="alert info row"><span className="pulse"><Icon n="bell" /></span> Approve the test request on your phone.</div>
+          !result && <div className="alert info row"><span className="pulse"><Icon n="bell" /></span> {number !== null ? <>Tap <b style={{ fontSize: 20 }}>{number}</b> in the Authenticator.</> : "Approve the test request on your phone."}</div>
         ) : (
           <>
             {status === "sent" && <div className="alert info">Code sent to {cred.phone}.</div>}

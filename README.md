@@ -17,19 +17,20 @@
 
 | Area | What you get |
 |---|---|
-| **RADIUS (FreeRADIUS 3.2 + rlm_rest)** | PAP with Access-Challenge *or* password+code appended, auto-push, OTP-only mode, per-client policies, accounting, fail-closed when the API is down, client list synced from the console |
-| **Sign-in methods** | Push (OpenMFA Authenticator, ECDSA-signed approvals), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
+| **RADIUS (FreeRADIUS 3.2 + rlm_rest)** | PAP with Access-Challenge *or* password+code appended, auto-push, push number matching, OTP-only mode, per-client policies, per-group reply attributes (Class, Filter-Id, VLAN), accounting, fail-closed when the API is down, client list synced from the console |
+| **Sign-in methods** | Push with phone notifications (installable OpenMFA Authenticator, Web Push, ECDSA-signed approvals, number matching), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, PSKC or CSV seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
 | **Self-service portal** | Sign in with password + MFA, enroll/test/rename/remove methods, backup codes, activity history, "report lost phone", enrollment invite links |
 | **Help desk console** | Find users, verify caller identity (push / code), unlock, issue temporary codes, assign & resync tokens, disable/remove credentials, send enrollment links, notes, per-user activity |
-| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, sync, auto-provision), hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, searchable audit log with CSV export |
-| **Security** | Seeds and secrets encrypted at rest, replay protection, lockout policies, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
+| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, scheduled sync, auto-provision), hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
+| **Security** | Seeds and secrets encrypted at rest, replay protection, number matching, per-user lockout and per-IP rate limiting, optional invite-only enrollment, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
+| **Operations** | Docker Compose with optional HTTPS (Caddy, automatic Let's Encrypt), database migrations applied at startup, automatic cleanup of expired data |
 
 ## Roadmap highlights
 
 | Capability | Status |
 |---|---|
 | RADIUS with challenge and password+code modes | ✅ |
-| Push approval (installable web app) | ✅ — background OS notifications next (Web Push) |
+| Push approval with phone notifications and number matching | ✅ |
 | Authenticator apps, SMS, voice, hardware tokens, backup and temporary codes | ✅ |
 | Self-service portal, help desk console, admin console | ✅ |
 | SAML / OIDC identity provider | 🔜 |
@@ -52,6 +53,8 @@ docker compose up -d --build
 * Self-service portal: `http://<host>:8080/`
 * Authenticator (push app): `http://<host>:8080/authenticator`
 * RADIUS: UDP `1812`/`1813` on the host
+
+**HTTPS** (required for phones to pair the Authenticator): set `OPENMFA_DOMAIN`, `OPENMFA_TLS` (your email for Let's Encrypt) and `OPENMFA_PUBLIC_URL=https://<domain>` in `.env`, then `docker compose --profile https up -d`.
 
 Then: **Admin → RADIUS clients → Add** your VPN/firewall with a shared secret, add a **Directory** (or local users), and send users to the portal. Use HTTPS in front of port 8080 for production; phones require HTTPS to pair the Authenticator.
 

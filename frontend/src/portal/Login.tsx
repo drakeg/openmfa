@@ -61,6 +61,7 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
   const [pushing, setPushing] = useState(false);
+  const [number, setNumber] = useState<number | null>(null);
   const timer = useRef<number>();
   useEffect(() => () => window.clearInterval(timer.current), []);
 
@@ -83,6 +84,7 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
       const r = await api("/api/portal/login/send", { body: { ticket: step.ticket, method } });
       if (method === "push") {
         setPushing(true);
+        setNumber(r.number ?? null);
         timer.current = window.setInterval(async () => {
           const s = await api(`/api/portal/login/push/${r.push_id}?ticket=${encodeURIComponent(step.ticket!)}`);
           if (s.status === "approved") { window.clearInterval(timer.current); onDone(s.token); }
@@ -99,7 +101,12 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
       <div className="stack" style={{ textAlign: "center" }}>
         <div className="ico pulse" style={{ margin: "8px auto", width: 60, height: 60, borderRadius: 30 }}><Icon n="bell" size={28} /></div>
         <h2>Check your phone</h2>
-        <p className="muted">Open the Authenticator and approve the sign-in request.</p>
+        {number !== null ? (
+          <>
+            <p className="muted">In the Authenticator, tap this number:</p>
+            <div style={{ fontSize: 48, fontWeight: 800, letterSpacing: ".05em" }}>{number}</div>
+          </>
+        ) : <p className="muted">Open the Authenticator and approve the sign-in request.</p>}
         <button className="btn ghost" onClick={() => { window.clearInterval(timer.current); setPushing(false); }}>Use another method</button>
       </div>
     );

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..db import get_db
-from ..deps import client_ip, portal_user
+from ..deps import check_ip_rate, client_ip, portal_user
 from ..security import lookup_hash, make_session, read_session
 from ..services import audit, authflow
 from ..services import credentials as cs
@@ -48,6 +48,7 @@ def _ticket_user(db: Session, ticket: str) -> m.User:
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
+    check_ip_rate(db, ip, ("login",))
     existing = authflow.find_user(db, body.username)
     if existing and (existing.status != "active" or authflow.is_locked(existing)):
         audit.record(db, "portal", "login", result="failure", actor_type="user", actor=body.username, username=body.username, source_ip=ip, detail="locked or disabled")
@@ -63,9 +64,9 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     policy = authflow.resolve_policy(db, user)
     creds = authflow.active_creds(user, policy)
     if not creds:
-        if not policy.allow_self_enroll:
+        if not policy.allow_self_enroll or policy.enroll_requires_invite:
             db.commit()
-            raise HTTPException(403, "You have no sign-in methods and self-enrollment is disabled. Contact the help desk.")
+            raise HTTPException(403, "You have no sign-in methods. Use the enrollment link from your help desk, or contact them for one.")
         authflow.register_success(user)
         audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="enroll", detail="first-factor only (no credentials yet)")
         db.commit()
@@ -82,10 +83,11 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 
 @router.post("/login/verify")
 def login_verify(body: TicketIn, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    check_ip_rate(db, ip, ("login",))
     user = _ticket_user(db, body.ticket)
     policy = authflow.resolve_policy(db, user)
     ok, method, _ = verify_any(db, user, body.code, policy.allowed_methods)
-    ip = client_ip(request)
     if not ok:
         authflow.register_failure(db, user, policy, source_ip=ip)
         audit.record(db, "portal", "login", result="failure", actor_type="user", actor=user.username, username=user.username, source_ip=ip, detail="invalid code")
@@ -105,9 +107,9 @@ def login_send(body: TicketIn, request: Request, db: Session = Depends(get_db)):
     if body.method == m.CRED_PUSH:
         if not authflow.active_creds(user, policy, [m.CRED_PUSH]):
             raise HTTPException(400, "No push device enrolled")
-        pr = authflow.create_push(db, user, {"app": "Self-service portal", "ip": client_ip(request), "type": "portal"}, 60)
+        pr = authflow.create_push(db, user, {"app": "Self-service portal", "ip": client_ip(request), "type": "portal"}, 60, number_match=policy.push_number_match)
         db.commit()
-        return {"push_id": pr.id}
+        return {"push_id": pr.id, "number": pr.number}
     creds = authflow.active_creds(user, policy, [body.method])
     if body.method not in (m.CRED_SMS, m.CRED_VOICE) or not creds:
         raise HTTPException(400, "That method isn't available")
@@ -261,9 +263,10 @@ def send_test(cred_id: int, request: Request, user: m.User = Depends(portal_user
         db.commit()
         return {"sent": True}
     if c.type == m.CRED_PUSH:
-        pr = authflow.create_push(db, user, {"app": "Test from portal", "ip": client_ip(request), "type": "test"}, 60)
+        pr = authflow.create_push(db, user, {"app": "Test from portal", "ip": client_ip(request), "type": "test"}, 60,
+                                  number_match=authflow.resolve_policy(db, user).push_number_match)
         db.commit()
-        return {"push_id": pr.id}
+        return {"push_id": pr.id, "number": pr.number}
     raise HTTPException(400, "Nothing to send for this credential")
 
 

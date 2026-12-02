@@ -3,7 +3,7 @@ import csv
 import io
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
@@ -14,7 +14,7 @@ from .. import models as m
 from ..db import get_db
 from ..deps import client_ip, staff_user
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, directory, providers, settings_store
+from ..services import audit, directory, providers, pskc, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
 from .helpdesk import user_summary
@@ -262,16 +262,28 @@ def _client_guard(db: Session, c: m.RadiusClient, data: dict, creating: bool):
         raise HTTPException(400, "A shared secret is required")
 
 
-POLICY_FIELDS = ["name", "description", "is_default", "allowed_methods", "first_factor", "radius_mode", "auto_push", "push_timeout",
+POLICY_FIELDS = ["name", "description", "is_default", "allowed_methods", "first_factor", "radius_mode", "auto_push", "push_number_match", "push_timeout",
+                 "enroll_requires_invite",
                  "no_credential_action", "grace_until", "lockout_threshold", "lockout_minutes", "allow_self_enroll", "max_credentials",
                  "remember_device_days", "temp_code_max_hours"]
 crud("policies", m.Policy, POLICY_FIELDS, guard=_policy_guard)
-crud("groups", m.Group, ["name", "description", "policy_id", "ldap_group_dn"])
+def _group_guard(db: Session, g: m.Group, data: dict, creating: bool):
+    attrs = g.reply_attributes or {}
+    if not isinstance(attrs, dict) or not all(isinstance(k, str) and isinstance(v, (str, int)) for k, v in attrs.items()):
+        raise HTTPException(400, "Reply attributes must be name/value pairs")
+    from .radius import SAFE_ATTR
+
+    bad = [k for k in attrs if not k or not set(k) <= SAFE_ATTR]
+    if bad:
+        raise HTTPException(400, f"Invalid attribute names: {bad}")
+
+
+crud("groups", m.Group, ["name", "description", "policy_id", "ldap_group_dn", "reply_attributes"], guard=_group_guard)
 crud("radius-clients", m.RadiusClient, ["name", "address", "nas_type", "description", "policy_id", "enabled", "created_at"],
      {"secret": "secret_enc"}, guard=_client_guard)
 crud("directories", m.Directory, ["name", "kind", "url", "start_tls", "verify_tls", "bind_dn", "base_dn", "user_filter", "sync_filter",
                                   "username_attr", "email_attr", "phone_attr", "display_attr", "required_group_dn", "auto_provision",
-                                  "enabled", "priority", "last_sync_at", "last_sync_result"], {"bind_password": "bind_password_enc"})
+                                  "enabled", "priority", "sync_interval_minutes", "last_sync_at", "last_sync_result"], {"bind_password": "bind_password_enc"})
 
 
 @router.post("/radius-clients/{oid}/reveal-secret")
@@ -328,10 +340,32 @@ def tokens(state: str = "all", q: str = "", db: Session = Depends(get_db), s=Dep
 
 
 @router.post("/tokens/import")
-async def import_tokens(file: UploadFile, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
-    """CSV: serial,secret[,format(hex|base32)][,type(hotp|totp)][,digits][,period][,algorithm][,model]"""
-    text = (await file.read()).decode("utf-8-sig")
+async def import_tokens(file: UploadFile, request: Request, psk: str = Form(""), db: Session = Depends(get_db), s=Depends(admin)):
+    """PSKC (RFC 6030) XML, plain or pre-shared-key encrypted, or
+    CSV: serial,secret[,format(hex|base32)][,type(hotp|totp)][,digits][,period][,algorithm][,model]"""
+    raw = await file.read()
     created, errors = 0, []
+    if raw.lstrip()[:1] == b"<":
+        try:
+            keys = pskc.parse(raw, psk)
+        except (pskc.PskcError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        for k in keys:
+            try:
+                sp = db.begin_nested()
+                db.add(m.Credential(type=m.CRED_HARDWARE, serial=k["serial"], name=k["model"] or "Hardware token", status="active",
+                                    secret_enc=encrypt(normalize_secret(k["secret_hex"], "hex")), digits=k["digits"],
+                                    period=0 if k["type"] == "hotp" else k["period"], counter=k["counter"] if k["type"] == "hotp" else 0,
+                                    data={"model": k["model"]}))
+                sp.commit()
+                created += 1
+            except IntegrityError:
+                sp.rollback()
+                errors.append(f"{k['serial']}: already exists")
+        _log(db, s, request, "tokens_imported", f"{created} tokens (PSKC)")
+        db.commit()
+        return {"created": created, "errors": errors[:50]}
+    text = raw.decode("utf-8-sig")
     rows = list(csv.reader(io.StringIO(text)))
     if rows and rows[0] and rows[0][0].strip().lower() == "serial":
         rows = rows[1:]
@@ -493,6 +527,8 @@ def put_setting(key: str, value: dict, request: Request, db: Session = Depends(g
     res = settings_store.put(db, key, value)
     _log(db, s, request, "settings_updated", key)
     db.commit()
+    if key == "syslog":
+        syslog.apply(db)
     return res
 
 
@@ -509,6 +545,19 @@ def test_delivery(kind: str, body: TestMsgIn, db: Session = Depends(get_db), s=D
             providers.send_voice(db, body.to, "123456")
         elif kind == "email":
             providers.send_email(db, body.to, "OpenMFA test message", "Email delivery from OpenMFA is working.")
+        elif kind == "alert":
+            cfg = settings_store.get(db, "alerts")
+            if cfg.get("webhook_url"):
+                import httpx
+
+                r = httpx.post(cfg["webhook_url"], json={"text": "*OpenMFA test alert*\nAlerts are working.", "event": "test"}, timeout=8)
+                if r.status_code >= 300:
+                    return {"ok": False, "message": f"Webhook returned {r.status_code}"}
+            for to in [x.strip() for x in (cfg.get("emails") or "").split(",") if x.strip()]:
+                providers.send_email(db, to, "OpenMFA test alert", "Alerts are working.")
+        elif kind == "syslog":
+            audit.record(db, "system", "syslog_test", result="info", actor=s.username, detail="Test message from OpenMFA")
+            db.commit()
         else:
             raise HTTPException(404)
     except providers.DeliveryError as e:
