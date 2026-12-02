@@ -6,3 +6,4 @@
 - Self-service portal, help desk console, admin console
 - AD/LDAP integration, policies, groups, lockout, staff roles, API keys, audit log, reports
 - Docker Compose deployment and CI
+- Licensed under AGPL-3.0

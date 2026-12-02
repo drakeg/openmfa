@@ -8,7 +8,6 @@ Priority order. P1 = needed before a paying customer; P2 = parity / differentiat
 | 2 | Push number matching (show number at sign-in, enter on phone) | P1 | MFA-fatigue protection |
 | 3 | Rate limiting per IP for /api/portal/login and /api/staff/login | P1 | Lockout covers per-user only |
 | 4 | Alembic migrations | P1 | Currently `create_all` |
-| 5 | Choose license (open-core vs commercial) | P1 | Business decision for Greg |
 | 6 | HTTPS reverse proxy in compose (Caddy profile) | P1 | |
 | 7 | FIDO2 / WebAuthn for portals | P2 | |
 | 8 | SAML / OIDC identity provider | P2 | |
