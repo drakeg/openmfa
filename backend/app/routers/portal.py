@@ -1,4 +1,4 @@
-"""End-user self-service portal API (VIP 'My VIP' / self-service portal equivalent)."""
+"""End-user self-service portal API."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel

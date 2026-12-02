@@ -64,7 +64,7 @@ def verify_oath(cred: m.Credential, code: str, commit: bool = True) -> bool:
 
 
 def resync(cred: m.Credential, code1: str, code2: str) -> bool:
-    """Synchronize a hardware token with two consecutive codes (VIP 'Synchronize credential')."""
+    """Synchronize a hardware token with two consecutive codes."""
     if cred.period > 0:
         totp = _totp(cred)
         now = current_step(cred)
