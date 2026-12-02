@@ -4,6 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/drakeg/openmfa?include_prereleases&sort=semver)](https://github.com/drakeg/openmfa/releases)
 [![Last commit](https://img.shields.io/github/last-commit/drakeg/openmfa)](https://github.com/drakeg/openmfa/commits)
 [![Open issues](https://img.shields.io/github/issues/drakeg/openmfa)](https://github.com/drakeg/openmfa/issues)
+[![License](https://img.shields.io/github/license/drakeg/openmfa)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](backend/requirements.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](frontend/package.json)
@@ -86,4 +87,4 @@ Project process: [SPRINTS.md](SPRINTS.md) · [BACKLOG.md](BACKLOG.md) · [RELEAS
 
 ## License
 
-Not yet chosen. See BACKLOG.md.
+[GNU AGPL-3.0](LICENSE). You can use, modify and self-host OpenMFA freely; if you offer a modified version as a network service, you must publish your changes under the same license.
