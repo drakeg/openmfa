@@ -11,7 +11,7 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-# Credential types, mirroring the VIP credential families
+# Credential types
 CRED_TOTP = "totp"  # authenticator app (software token)
 CRED_HARDWARE = "hardware"  # OATH HOTP/TOTP key fob / card
 CRED_SMS = "sms"
@@ -112,7 +112,7 @@ class Credential(Base):
     # user_id NULL = unassigned hardware token in inventory
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
     type: Mapped[str] = mapped_column(String(20))
-    serial: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # VIP-style credential ID
+    serial: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # credential ID shown to users and staff
     name: Mapped[str] = mapped_column(String(100), default="")
     status: Mapped[str] = mapped_column(String(20), default="active")  # pending | active | disabled
     secret_enc: Mapped[str] = mapped_column(Text, default="")
@@ -131,7 +131,7 @@ class Credential(Base):
 
 
 class TempCode(Base):
-    """Temporary security code issued by the help desk (VIP 'temporary security code')."""
+    """Temporary security code issued by the help desk."""
 
     __tablename__ = "temp_codes"
     id: Mapped[int] = mapped_column(primary_key=True)

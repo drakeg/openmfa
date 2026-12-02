@@ -116,7 +116,7 @@ def test(d: m.Directory, username: str = "") -> dict:
 
 
 def sync(db: Session, d: m.Directory) -> dict:
-    """Import / update users from the directory (VIP Enterprise Gateway 'user store' sync)."""
+    """Import / update users from the directory."""
     created = updated = 0
     try:
         conn = _bind(d)

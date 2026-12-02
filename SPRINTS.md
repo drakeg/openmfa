@@ -1,7 +1,7 @@
 # Sprints
 
 ## Sprint 1 — MVP (2026-11-30) ✅
-Goal: a working, deployable Symantec VIP replacement that an SMB can pilot on one VPN.
+Goal: a working, deployable RADIUS MFA server that an SMB can pilot on one VPN.
 
 Delivered
 - FreeRADIUS 3.2 + rlm_rest integration: challenge, append, auto-push, OTP-only, accounting, fail-closed, client sync

@@ -565,7 +565,7 @@ def audit_export(q: str = "", category: str = "", result: str = "", username: st
 
 @router.get("/reports/users.csv")
 def users_report(db: Session = Depends(get_db), s=Depends(reader)):
-    """Credential inventory per user (VIP 'User credential report')."""
+    """Credential inventory per user."""
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["username", "display_name", "email", "status", "locked", "source", "credential_types", "credential_serials", "last_auth_at"])

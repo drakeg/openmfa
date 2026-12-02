@@ -10,7 +10,7 @@
 [![FreeRADIUS](https://img.shields.io/badge/FreeRADIUS-3.2-1f4fd1)](deploy/freeradius)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
-**A self-hosted, drop-in replacement for Symantec VIP built on FreeRADIUS.** Point your VPNs, firewalls, Wi-Fi and gateways at OpenMFA instead of the VIP Enterprise Gateway and keep the same user experience: password + security code, push approval, text and voice codes, hardware tokens, a self-service portal, a help desk console and a full admin console.
+**Self-hosted multi-factor authentication for VPNs, firewalls, Wi-Fi and gateways, built on FreeRADIUS.** Point your RADIUS clients at OpenMFA and give users password + security code, push approval, text and voice codes, hardware tokens, a self-service portal, a help desk console and a full admin console.
 
 ## What's included
 
@@ -23,28 +23,20 @@
 | **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, sync, auto-provision), hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, searchable audit log with CSV export |
 | **Security** | Seeds and secrets encrypted at rest, replay protection, lockout policies, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
 
-## Symantec VIP feature parity
+## Roadmap highlights
 
-| Symantec VIP | OpenMFA | Notes |
-|---|---|---|
-| VIP Enterprise Gateway RADIUS validation server | ✅ | FreeRADIUS + `rlm_rest` |
-| First factor against AD/LDAP | ✅ | Bind-as-user; local passwords too |
-| Access-Challenge & "password+code" modes | ✅ | Per policy: `challenge`, `append`, `both` |
-| VIP Access push | ✅ (PWA) | Approve/deny with signed device keys. Background OS notifications on the backlog (Web Push) |
-| VIP Access security codes / third-party TOTP apps | ✅ | Any RFC 6238 app |
-| SMS and voice OTP | ✅ | Twilio provider (pluggable) |
-| Hardware tokens | ✅ | Import vendor seed CSV (hex/base32, HOTP/TOTP), assign, resync |
-| Temporary security codes | ✅ | Help desk issues time- and use-limited codes |
-| Self-service portal (My VIP) | ✅ | |
-| Help desk / VIP Manager user lookup | ✅ | |
-| User lock/unlock, credential enable/disable | ✅ | |
-| Reports & audit | ✅ | Dashboard, audit search, CSV exports |
-| VIP Login (SAML/OIDC IdP) | 🔜 | Backlog |
-| FIDO2 / WebAuthn | 🔜 | Backlog |
-| Windows / macOS logon credential provider | 🔜 | Backlog |
-| Risk-based / device fingerprinting | 🔜 | Backlog |
+| Capability | Status |
+|---|---|
+| RADIUS with challenge and password+code modes | ✅ |
+| Push approval (installable web app) | ✅ — background OS notifications next (Web Push) |
+| Authenticator apps, SMS, voice, hardware tokens, backup and temporary codes | ✅ |
+| Self-service portal, help desk console, admin console | ✅ |
+| SAML / OIDC identity provider | 🔜 |
+| FIDO2 / WebAuthn | 🔜 |
+| Windows / macOS logon integration | 🔜 |
+| Risk-based authentication | 🔜 |
 
-See [docs/MIGRATING-FROM-VIP.md](docs/MIGRATING-FROM-VIP.md) for a cut-over plan.
+Moving from another MFA provider? See [docs/MIGRATING.md](docs/MIGRATING.md).
 
 ## Quick start (Docker Compose)
 
