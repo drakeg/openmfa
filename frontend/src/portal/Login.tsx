@@ -62,7 +62,7 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
   const [note, setNote] = useState("");
   const [pushing, setPushing] = useState(false);
   const [number, setNumber] = useState<number | null>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearInterval(timer.current), []);
 
   async function verify(e?: FormEvent) {
