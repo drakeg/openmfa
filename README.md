@@ -18,10 +18,10 @@
 | Area | What you get |
 |---|---|
 | **RADIUS (FreeRADIUS 3.2 + rlm_rest)** | PAP with Access-Challenge *or* password+code appended, auto-push, push number matching, OTP-only mode, per-client policies, per-group reply attributes (Class, Filter-Id, VLAN), accounting, fail-closed when the API is down, client list synced from the console |
-| **Sign-in methods** | Push with phone notifications (installable OpenMFA Authenticator, Web Push, ECDSA-signed approvals, number matching), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, PSKC or CSV seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
-| **Self-service portal** | Sign in with password + MFA, enroll/test/rename/remove methods, backup codes, activity history, "report lost phone", enrollment invite links |
+| **Sign-in methods** | Passkeys and security keys (WebAuthn: Face ID, Touch ID, Windows Hello, YubiKey) for the portal; push with phone notifications (installable OpenMFA Authenticator, Web Push, ECDSA-signed approvals, number matching), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, PSKC or CSV seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
+| **Self-service portal** | Sign in with password + MFA (optionally remember the device for N days), enroll/test/rename/remove methods, backup codes, activity history, "report lost phone", enrollment invite links |
 | **Help desk console** | Find users, verify caller identity (push / code), unlock, issue temporary codes, assign & resync tokens, disable/remove credentials, send enrollment links, notes, per-user activity |
-| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, scheduled sync, auto-provision), hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
+| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, scheduled sync, auto-provision), existing RADIUS/NPS servers as a password source, hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
 | **Security** | Seeds and secrets encrypted at rest, replay protection, number matching, per-user lockout and per-IP rate limiting, optional invite-only enrollment, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
 | **Operations** | Docker Compose with optional HTTPS (Caddy, automatic Let's Encrypt), database migrations applied at startup, automatic cleanup of expired data |
 
@@ -34,7 +34,8 @@
 | Authenticator apps, SMS, voice, hardware tokens, backup and temporary codes | ✅ |
 | Self-service portal, help desk console, admin console | ✅ |
 | SAML / OIDC identity provider | 🔜 |
-| FIDO2 / WebAuthn | 🔜 |
+| Passkeys / security keys (WebAuthn) in the portal | ✅ |
+| Password check against an existing RADIUS / NPS server | ✅ |
 | Windows / macOS logon integration | 🔜 |
 | Risk-based authentication | 🔜 |
 

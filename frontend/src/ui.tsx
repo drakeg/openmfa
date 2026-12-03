@@ -38,7 +38,7 @@ export function Icon({ n, size = 18 }: { n: string; size?: number }) {
     </svg>
   );
 }
-export const METHOD_ICON: Record<string, string> = { totp: "phone", hardware: "token", sms: "msg", voice: "call", push: "bell", backup_codes: "list" };
+export const METHOD_ICON: Record<string, string> = { webauthn: "key", totp: "phone", hardware: "token", sms: "msg", voice: "call", push: "bell", backup_codes: "list" };
 
 /* ---------- toasts ---------- */
 type Toast = { id: number; text: string; err?: boolean };

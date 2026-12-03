@@ -18,7 +18,9 @@ CRED_SMS = "sms"
 CRED_VOICE = "voice"
 CRED_PUSH = "push"  # OpenMFA Authenticator (PWA) with signed approvals
 CRED_BACKUP = "backup_codes"
-CRED_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP]
+CRED_WEBAUTHN = "webauthn"  # passkey / security key (web portals only, not RADIUS)
+CRED_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP, CRED_WEBAUTHN]
+RADIUS_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP]
 
 ROLES = ["superadmin", "admin", "helpdesk", "auditor"]
 
@@ -29,7 +31,7 @@ class Policy(Base):
     name: Mapped[str] = mapped_column(String(100), unique=True)
     description: Mapped[str] = mapped_column(String(500), default="")
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
-    allowed_methods: Mapped[list] = mapped_column(JSON, default=lambda: [CRED_TOTP, CRED_HARDWARE, CRED_PUSH, CRED_SMS, CRED_VOICE, CRED_BACKUP])
+    allowed_methods: Mapped[list] = mapped_column(JSON, default=lambda: [CRED_TOTP, CRED_HARDWARE, CRED_PUSH, CRED_SMS, CRED_VOICE, CRED_BACKUP, CRED_WEBAUTHN])
     # first factor: "directory" (LDAP/AD or local password) or "none" (OTP-only, first factor done elsewhere)
     first_factor: Mapped[str] = mapped_column(String(20), default="directory")
     # RADIUS second-factor mode: "challenge" (Access-Challenge), "append" (password+code), "both"
@@ -65,7 +67,7 @@ class Directory(Base):
     __tablename__ = "directories"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), unique=True)
-    kind: Mapped[str] = mapped_column(String(20), default="ad")  # ad | ldap
+    kind: Mapped[str] = mapped_column(String(20), default="ad")  # ad | ldap | radius (url = host:port, bind password = shared secret)
     url: Mapped[str] = mapped_column(String(300))  # ldaps://dc1.corp.local:636
     start_tls: Mapped[bool] = mapped_column(Boolean, default=False)
     verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -105,6 +107,7 @@ class User(Base):
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_auth_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    remember_revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # invalidates remembered devices
     notes: Mapped[str] = mapped_column(Text, default="")
 
     credentials: Mapped[list["Credential"]] = relationship(back_populates="user", cascade="all, delete-orphan")

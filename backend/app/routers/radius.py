@@ -287,7 +287,7 @@ def authenticate(db: Session, body: dict) -> dict:
         db.commit()
         return reject()
 
-    if not authflow.has_usable_credential(user, policy):
+    if not authflow.has_usable_credential(user, policy, radius=True):
         if authflow.grace_allows(policy):
             authflow.register_success(user)
             audit.record(db, "auth", "radius_auth", username=user.username, method="grace", detail="no credential; allowed by policy", **ctx.kw())

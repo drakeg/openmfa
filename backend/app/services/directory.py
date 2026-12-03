@@ -86,6 +86,10 @@ def lookup(d: m.Directory, username: str) -> dict | None:
 
 def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
     """Validate the user's directory password. Returns attributes on success."""
+    if d.kind == "radius":
+        from . import upstream_radius
+
+        return upstream_radius.authenticate(d, username, password)
     if not password:
         return None
     info = lookup(d, username)
@@ -102,6 +106,10 @@ def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
 
 
 def test(d: m.Directory, username: str = "") -> dict:
+    if d.kind == "radius":
+        from . import upstream_radius
+
+        return upstream_radius.test(d, username)
     try:
         conn = _bind(d)
         res = {"ok": True, "message": "Service account bind succeeded."}
@@ -118,6 +126,8 @@ def test(d: m.Directory, username: str = "") -> dict:
 def sync(db: Session, d: m.Directory) -> dict:
     """Import / update users from the directory."""
     created = updated = 0
+    if d.kind == "radius":
+        return {"ok": False, "created": 0, "updated": 0, "message": "RADIUS servers can't list users; they're created at first sign-in."}
     try:
         conn = _bind(d)
         entries = conn.extend.standard.paged_search(

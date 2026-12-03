@@ -30,9 +30,20 @@ Delivered
 Verified
 - 22 API tests; 9-step FreeRADIUS E2E (adds reply attributes and number-matching push); browser number-match flow
 
-## Sprint 3 — Next
-- FIDO2 / WebAuthn (passkeys, security keys) for the portals
-- SAML 2.0 / OIDC identity provider for web apps
-- Upstream RADIUS first factor (proxy password checks to an existing RADIUS/NPS server)
-- Remember device in the portal
+## Sprint 3 — Passkeys and more first-factor options (2026-12-03) ✅
+Delivered
+- Passkeys / security keys (WebAuthn) in the self-service portal: enroll, sign in, manage
+- "Remember this device" for N days (policy), with "forget devices" for users and the help desk
+- Existing RADIUS servers (Windows NPS, FreeRADIUS…) as a password source, alongside AD/LDAP
+- Web UI on React 19, Vite 8, TypeScript 7
+
+Verified
+- 26 API tests (software authenticator for WebAuthn), FreeRADIUS E2E 9/9
+- Chrome virtual authenticator: passkey enrollment and sign-in through the real UI
+- Upstream RADIUS against a separate RADIUS server: right/wrong password, wrong secret
+
+## Sprint 4 — Next
+- OIDC identity provider (single sign-on for web apps), then SAML 2.0
+- Passkeys for staff consoles
+- Admin dashboard: per-RADIUS-client stats
 - First live deployment on the LAN test host; NAS interop (pfSense, FortiGate, GlobalProtect)

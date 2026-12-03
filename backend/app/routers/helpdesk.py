@@ -269,6 +269,15 @@ def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(
     return {"url": url, "emailed": sent, "expires_in_hours": hours}
 
 
+@router.post("/users/{uid}/forget-devices")
+def forget_devices(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
+    u = _user(db, uid)
+    u.remember_revoked_at = m.utcnow()
+    _log(db, s, request, "remembered_devices_revoked", u)
+    db.commit()
+    return {"ok": True}
+
+
 class NotesIn(BaseModel):
     notes: str
 

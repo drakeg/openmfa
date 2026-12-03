@@ -12,6 +12,9 @@ Caddy gets a Let's Encrypt certificate automatically (ports 80 and 443 must reac
 
 Behind your own proxy or load balancer, add its address to `OPENMFA_TRUSTED_PROXIES` so client IPs (used for rate limiting and audit) come from `X-Forwarded-For`. Other clients can't spoof that header.
 
+## Passkeys
+Passkeys are bound to the portal's domain (the host in `OPENMFA_PUBLIC_URL`, or `OPENMFA_WEBAUTHN_RP_ID`). Changing the domain later invalidates existing passkeys, so set the final HTTPS URL before users enroll. Passkeys work in the web portals only; RADIUS users still need another method.
+
 ## Upgrades
 Database migrations run automatically at startup (`alembic upgrade head`). Back up first:
 ```bash

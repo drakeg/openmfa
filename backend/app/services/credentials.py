@@ -15,7 +15,7 @@ from ..security import encrypt, lookup_hash, numeric_code, random_token, serial
 from . import authflow, providers, settings_store
 from .otp import create_oob, verify_oath, verify_oob
 
-PREFIX = {m.CRED_TOTP: "OMSW", m.CRED_HARDWARE: "OMHW", m.CRED_SMS: "OMSM", m.CRED_VOICE: "OMVC", m.CRED_PUSH: "OMPU", m.CRED_BACKUP: "OMBK"}
+PREFIX = {m.CRED_WEBAUTHN: "OMPK", m.CRED_TOTP: "OMSW", m.CRED_HARDWARE: "OMHW", m.CRED_SMS: "OMSM", m.CRED_VOICE: "OMVC", m.CRED_PUSH: "OMPU", m.CRED_BACKUP: "OMBK"}
 LABEL = {
     m.CRED_TOTP: "Authenticator app",
     m.CRED_HARDWARE: "Hardware token",
@@ -23,6 +23,7 @@ LABEL = {
     m.CRED_VOICE: "Voice call",
     m.CRED_PUSH: "OpenMFA Authenticator (push)",
     m.CRED_BACKUP: "Backup codes",
+    m.CRED_WEBAUTHN: "Passkey / security key",
 }
 
 

@@ -1,5 +1,11 @@
 # Releases
 
+## Unreleased — Sprint 3
+- Passkeys and security keys (WebAuthn) in the self-service portal
+- Remember this device (policy), forget devices (user and help desk)
+- Existing RADIUS / NPS servers as a password source
+- Web UI dependencies: React 19, Vite 8, TypeScript 7
+
 ## Unreleased — Sprint 2
 - Phone notifications for push sign-in requests (Web Push)
 - Push number matching (RADIUS, portal, help desk)

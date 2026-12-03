@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, METHOD_LABEL } from "../api";
 import { CodeInput, Err, Field, Icon, METHOD_ICON, Modal, useToast } from "../ui";
+import { createPasskey, webauthnSupported } from "../webauthn";
 
 const DESC: Record<string, string> = {
+  webauthn: "Face ID, Touch ID, Windows Hello or a USB/NFC security key. Works in this portal only.",
   push: "Approve sign-ins with one tap on your phone. Recommended.",
   totp: "Microsoft Authenticator, Google Authenticator, Authy, 1Password and others.",
   sms: "Receive a one-time code by text message.",
@@ -10,7 +12,7 @@ const DESC: Record<string, string> = {
   hardware: "A key-fob or card token issued by your organization.",
   backup_codes: "Ten single-use codes for when you don't have your phone.",
 };
-const ORDER = ["push", "totp", "sms", "voice", "hardware", "backup_codes"];
+const ORDER = ["push", "totp", "webauthn", "sms", "voice", "hardware", "backup_codes"];
 
 export default function AddMethod({ allowed, onClose, onAdded }: { allowed: string[]; onClose: () => void; onAdded: () => void }) {
   const [type, setType] = useState("");
@@ -18,7 +20,7 @@ export default function AddMethod({ allowed, onClose, onAdded }: { allowed: stri
     <Modal title={type ? METHOD_LABEL[type] : "Add a sign-in method"} onClose={onClose} wide={type === "totp" || type === "push"}>
       {!type ? (
         <div className="stack">
-          {ORDER.filter((t) => allowed.includes(t)).map((t) => (
+          {ORDER.filter((t) => allowed.includes(t) && (t !== "webauthn" || webauthnSupported())).map((t) => (
             <button key={t} className="method-tile" onClick={() => setType(t)}>
               <span className="ico"><Icon n={METHOD_ICON[t]} /></span>
               <span><b>{METHOD_LABEL[t]}</b><div className="small muted">{DESC[t]}</div></span>
@@ -29,6 +31,7 @@ export default function AddMethod({ allowed, onClose, onAdded }: { allowed: stri
         : type === "push" ? <Push onAdded={onAdded} />
         : type === "sms" || type === "voice" ? <Phone type={type} onAdded={onAdded} />
         : type === "hardware" ? <Hardware onAdded={onAdded} />
+        : type === "webauthn" ? <Passkey onAdded={onAdded} />
         : <Backup onAdded={onAdded} />}
     </Modal>
   );
@@ -165,6 +168,32 @@ function Hardware({ onAdded }: { onAdded: () => void }) {
       <Field label="Serial number" hint="Printed on the back of the token."><input autoFocus value={serial} onChange={(e) => setSerial(e.target.value.toUpperCase())} /></Field>
       <Field label="Code shown on the token"><CodeInput value={code} onChange={setCode} autoFocus={false} /></Field>
       <button className="btn primary" disabled={!serial || code.length < 6} onClick={go}>Add token</button>
+    </div>
+  );
+}
+
+function Passkey({ onAdded }: { onAdded: () => void }) {
+  const [name, setName] = useState("Passkey");
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  async function go() {
+    setErr("");
+    try {
+      const b = await api("/api/portal/credentials", { realm: "user", body: { type: "webauthn" } });
+      const credential = await createPasskey(b.options);
+      await api("/api/portal/credentials/webauthn/finish", { realm: "user", body: { wa_ticket: b.wa_ticket, credential, name } });
+      toast("Passkey added");
+      onAdded();
+    } catch (e: any) {
+      setErr(e.name === "NotAllowedError" ? "Cancelled. Try again when you're ready." : e.name === "InvalidStateError" ? "This device or key is already registered." : e.message);
+    }
+  }
+  return (
+    <div className="stack">
+      <Err e={err} />
+      <p className="muted">Your browser will ask you to use Face ID, Touch ID, Windows Hello, your phone, or to touch your security key.</p>
+      <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <button className="btn primary" onClick={go}>Create passkey</button>
     </div>
   );
 }
