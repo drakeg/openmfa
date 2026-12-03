@@ -1,7 +1,7 @@
 # OpenMFA: Postgres + API/UI + FreeRADIUS.  cp .env.example .env, edit, then: docker compose up -d
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: openmfa
