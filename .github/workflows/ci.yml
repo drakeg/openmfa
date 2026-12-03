@@ -11,7 +11,7 @@ permissions:
 jobs:
   backend:
     name: Backend (lint + tests)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults: { run: { working-directory: backend } }
     steps:
       - uses: actions/checkout@v7
@@ -23,7 +23,7 @@ jobs:
 
   frontend:
     name: Web UI (typecheck + build)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults: { run: { working-directory: frontend } }
     steps:
       - uses: actions/checkout@v7
@@ -34,7 +34,7 @@ jobs:
 
   radius-e2e:
     name: FreeRADIUS end-to-end
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
@@ -46,7 +46,7 @@ jobs:
 
   docker:
     name: Docker images build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t openmfa:ci .
