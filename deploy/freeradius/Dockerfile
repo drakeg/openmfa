@@ -1,5 +1,5 @@
 # FreeRADIUS 3.2 with rlm_rest, configured for OpenMFA
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       freeradius freeradius-rest freeradius-utils curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
