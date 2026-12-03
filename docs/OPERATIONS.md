@@ -1,14 +1,29 @@
 # Operations
 
 ## TLS
-Put a reverse proxy (Caddy, Traefik, nginx) in front of port 8080 and set `OPENMFA_PUBLIC_URL` to the HTTPS URL. The Authenticator needs HTTPS on phones (WebCrypto is only available in secure contexts).
+Phones need HTTPS to pair the Authenticator and receive notifications. The compose file includes a Caddy proxy:
 
-Caddy example:
+```bash
+# .env: OPENMFA_DOMAIN=mfa.example.com  OPENMFA_TLS=you@example.com  OPENMFA_PUBLIC_URL=https://mfa.example.com
+docker compose --profile https up -d
 ```
-mfa.example.com {
-  reverse_proxy 127.0.0.1:8080
-}
+
+Caddy gets a Let's Encrypt certificate automatically (ports 80 and 443 must reach it). `OPENMFA_TLS=internal` uses a private CA for LAN testing; phones must trust that CA.
+
+Behind your own proxy or load balancer, add its address to `OPENMFA_TRUSTED_PROXIES` so client IPs (used for rate limiting and audit) come from `X-Forwarded-For`. Other clients can't spoof that header.
+
+## Upgrades
+Database migrations run automatically at startup (`alembic upgrade head`). Back up first:
+```bash
+docker compose pull && docker compose up -d --build
 ```
+
+## Alerts and SIEM
+* **Admin → Settings → Alerts**: email addresses and/or a Slack/Teams webhook for push denials (possible attacker with the user's password), lockouts, failed staff sign-ins and temporary codes.
+* **Admin → Settings → Syslog / SIEM**: forwards every audit event (UDP/TCP, RFC 5424 or 3164, facility auth).
+
+## Housekeeping
+Each API process runs a background task every minute: deletes expired RADIUS challenge state, old push requests, codes and enrollment links, and runs directory syncs that are due (**Directories → Automatic sync every N minutes**). On PostgreSQL only one process does the work per tick.
 
 ## Secrets
 * `OPENMFA_SECRET_KEY` encrypts every OTP seed and secret. **Back it up with the database; losing it means every user re-enrolls.** Don't rotate it without a migration.

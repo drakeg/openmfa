@@ -8,20 +8,20 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from . import __version__
+from . import __version__, migrate
 from . import models as m
 from .config import get_settings
-from .db import Base, SessionLocal, engine, get_db
+from .db import SessionLocal, get_db
 from .routers import admin, device, helpdesk, portal, radius, staff_auth
 from .security import hash_password
-from .services import authflow, settings_store
+from .services import authflow, notify, scheduler, settings_store, syslog
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("openmfa")
 
 
 def bootstrap() -> None:
-    Base.metadata.create_all(engine)
+    migrate.upgrade()
     s = get_settings()
     with SessionLocal() as db:
         authflow.default_policy(db)
@@ -38,7 +38,13 @@ def bootstrap() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bootstrap()
+    with SessionLocal() as db:
+        notify.ensure_vapid(db)
+        syslog.apply(db)
+        db.commit()
+    scheduler.start()
     yield
+    scheduler.stop()
 
 
 app = FastAPI(title="OpenMFA", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")

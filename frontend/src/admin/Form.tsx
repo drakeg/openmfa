@@ -5,7 +5,7 @@ import { Err, Field, Modal, useToast } from "../ui";
 export type Spec = {
   key: string;
   label: string;
-  type?: "text" | "number" | "bool" | "select" | "multi" | "password" | "textarea" | "datetime";
+  type?: "text" | "number" | "bool" | "select" | "multi" | "password" | "textarea" | "datetime" | "kv";
   options?: { value: any; label: string }[];
   hint?: string;
   full?: boolean;
@@ -51,6 +51,8 @@ export function FormFields({ specs, value, onChange }: { specs: Spec[]; value: a
           case "textarea":
             input = <textarea rows={3} value={v ?? ""} onChange={(e) => set(s.key, e.target.value)} />;
             break;
+          case "kv":
+            return <div key={s.key} style={{ gridColumn: "1/-1" }}><Field label={s.label} hint={s.hint}><KvInput value={v || {}} onChange={(x) => set(s.key, x)} /></Field></div>;
           case "datetime":
             input = <input type="datetime-local" value={(v || "").slice(0, 16)} onChange={(e) => set(s.key, e.target.value || null)} />;
             break;
@@ -60,6 +62,19 @@ export function FormFields({ specs, value, onChange }: { specs: Spec[]; value: a
         return <div key={s.key} style={{ gridColumn: s.full ? "1/-1" : undefined }}><Field label={s.label} hint={s.hint}>{input}</Field></div>;
       })}
     </div>
+  );
+}
+
+function KvInput({ value, onChange }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const [text, setText] = useState(() => Object.entries(value).map(([k, v]) => `${k} = ${v}`).join("\n"));
+  return (
+    <textarea rows={4} className="mono" placeholder={"Class = vpn-admins\nFilter-Id = full-access"} value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        const out: Record<string, string> = {};
+        e.target.value.split("\n").forEach((line) => { const i = line.indexOf("="); if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim(); });
+        onChange(out);
+      }} />
   );
 }
 

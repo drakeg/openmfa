@@ -19,7 +19,8 @@ server openmfa {
 			&FreeRADIUS-Client-IP-Address := "%{Packet-Src-IP-Address}"
 			&Tmp-String-9 := "$ENV{OPENMFA_RADIUS_API_KEY}"
 		}
-		if (!&User-Password) {
+		# An empty answer to a challenge (number-matching push: "press Enter") may arrive without a password
+		if (!&User-Password && !&State) {
 			reject
 		}
 		update control {

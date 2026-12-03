@@ -5,7 +5,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 R=/etc/freeradius/3.0
-WORK=$(mktemp -d)
+WORK=$(mktemp -d); export WORK
 export OPENMFA_DATABASE_URL="sqlite:///$WORK/e2e.db" OPENMFA_SECRET_KEY="ci-secret-key-0123456789abcdef0123" \
        OPENMFA_RADIUS_API_KEY="ci-radius-key" OPENMFA_ADMIN_PASSWORD='Ci!AdminPass123' \
        OPENMFA_API_URL="http://127.0.0.1:8000" OPENMFA_LOCAL_RADIUS_SECRET="testing123"
@@ -41,6 +41,23 @@ d = c.post("/api/portal/login", json={"username": "alice", "password": "Alice!Pa
 UH = {"Authorization": "Bearer " + d["token"]}
 e = c.post("/api/portal/credentials", json={"type": "totp"}, headers=UH).json()
 assert c.post(f"/api/portal/credentials/{e['credential']['id']}/confirm", json={"code": pyotp.TOTP(e["secret"]).now()}, headers=UH).status_code == 200
+# user "bob": group with reply attributes, policy with number-matching push, paired device
+g = c.post("/api/admin/groups", json={"name": "vpn-admins", "reply_attributes": {"Class": "vpn-admins", "Filter-Id": "full-access"}}, headers=H).json()
+p = c.post("/api/admin/policies", json={"name": "nm", "push_number_match": True}, headers=H).json()
+assert c.post("/api/admin/users", json={"username": "bob", "password": "Bob!Pass12", "group_id": g["id"], "policy_id": p["id"]}, headers=H).status_code == 200
+import base64, json
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+d = c.post("/api/portal/login", json={"username": "bob", "password": "Bob!Pass12"}).json()
+BH = {"Authorization": "Bearer " + d["token"]}
+e2 = c.post("/api/portal/credentials", json={"type": "totp"}, headers=BH).json()
+c.post(f"/api/portal/credentials/{e2['credential']['id']}/confirm", json={"code": pyotp.TOTP(e2["secret"]).now()}, headers=BH)
+tok = c.post("/api/portal/credentials", json={"type": "push"}, headers=BH).json()["pair_token"]
+key = ec.generate_private_key(ec.SECP256R1())
+pub = base64.b64encode(key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+cid = c.post("/api/device/pair", json={"token": tok, "public_key": pub, "device_name": "ci"}).json()["credential_id"]
+import os
+open(os.environ["WORK"] + "/bob.json", "w").write(json.dumps({"cid": cid, "totp": e2["secret"], "key": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()}))
 print(e["secret"])
 PY
 )
@@ -52,7 +69,7 @@ echo 'User-Name=alice,User-Password=wrong' | rc | grep -q "Access-Reject" || fai
 echo "2. right password gets Access-Challenge"
 OUT=$(echo 'User-Name=alice,User-Password=Alice!Pass1' | rc)
 echo "$OUT" | grep -q "Access-Challenge" || fail "no challenge"
-STATE=$(echo "$OUT" | grep -oP 'State = \K0x[0-9a-f]+')
+STATE=$(echo "$OUT" | grep -oP 'State = \K0x[0-9a-f]+' | tail -1)
 echo "3. wrong code re-challenges"
 echo "User-Name=alice,User-Password=000000,State=$STATE" | rc | grep -q "Access-Challenge" || fail "no re-challenge"
 echo "4. valid TOTP is accepted"
@@ -61,7 +78,36 @@ echo "5. replayed code is rejected"
 echo "User-Name=alice,User-Password=Alice!Pass1$(code_at 30)" | rc | grep -q "Access-Reject" || fail "replay accepted"
 echo "6. accounting is acknowledged"
 echo 'User-Name=alice,Acct-Status-Type=Start,Acct-Session-Id=ci1' | radclient 127.0.0.1 acct testing123 2>&1 | grep -q "Accounting-Response" || fail "accounting"
-echo "7. API down -> fail closed"
+echo "7. group reply attributes reach the NAS"
+BOBTOTP=$(python3 -c "import json;print(json.load(open('$WORK/bob.json'))['totp'])")
+BC=$(python3 -c "import pyotp,time;print(pyotp.TOTP('$BOBTOTP').at(time.time()+30))")
+OUT=$(echo "User-Name=bob,User-Password=Bob!Pass12$BC" | rc)
+echo "$OUT" | grep -q "Access-Accept" || fail "bob not accepted"
+echo "$OUT" | grep -q 'Class = 0x76706e2d61646d696e73\|Class = "vpn-admins"' || fail "Class attribute missing"
+echo "$OUT" | grep -q 'Filter-Id = "full-access"' || fail "Filter-Id missing"
+echo "8. number-matching push: challenge shows number, phone taps it, Enter -> Accept"
+OUT=$(echo 'User-Name=bob,User-Password=Bob!Pass12' | rc); STATE=$(echo "$OUT" | grep -oP 'State = \K0x[0-9a-f]+' | tail -1)
+OUT=$(echo "User-Name=bob,User-Password=1,State=$STATE" | rc)
+NUM=$(echo "$OUT" | grep -oP 'tap \K[0-9]+') || fail "no number in challenge"
+STATE=$(echo "$OUT" | grep -oP 'State = \K0x[0-9a-f]+' | tail -1)
+(cd "$ROOT/backend" && python3 - "$NUM" <<'PY'
+import base64, json, os, sys, time, httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+b = json.load(open(os.environ["WORK"] + "/bob.json")); key = serialization.load_pem_private_key(b["key"].encode(), None); cid = b["cid"]
+def sign(m):
+    r, s = decode_dss_signature(key.sign(m.encode(), ec.ECDSA(hashes.SHA256()))); return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
+c = httpx.Client(base_url="http://127.0.0.1:8000"); ts = int(time.time())
+req = c.post("/api/device/pending", json={"credential_id": cid, "ts": ts, "signature": sign(f"pending|{cid}|{ts}")}).json()["requests"][0]
+n = int(sys.argv[1]); assert n in req["choices"]
+ts = int(time.time())
+r = c.post("/api/device/respond", json={"credential_id": cid, "ts": ts, "push_id": req["id"], "decision": "approve", "choice": n, "signature": sign(f"{req['id']}|approve|{n}|{ts}")}).json()
+assert r["status"] == "approved", r
+PY
+) || fail "device approval"
+echo "User-Name=bob,State=$STATE,Message-Authenticator=0x00" | rc | grep -q "Access-Accept" || fail "number-match push not accepted"
+echo "9. API down -> fail closed"
 kill $API_PID; sleep 1
 echo 'User-Name=alice,User-Password=Alice!Pass1' | rc | grep -q "Access-Reject" || fail "did not fail closed"
 echo "ALL RADIUS E2E CHECKS PASSED"

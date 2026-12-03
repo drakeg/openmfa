@@ -17,7 +17,9 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8080"
     session_minutes: int = 60
     issuer: str = "OpenMFA"
-    log_otp_to_console: bool = True  # console SMS/voice/email provider prints codes (dev only)
+    log_otp_to_console: bool = True
+    # Comma-separated IPs/CIDRs allowed to set X-Forwarded-For ("*" = any; only behind a firewall)
+    trusted_proxies: str = "127.0.0.1,::1"  # console SMS/voice/email provider prints codes (dev only)
 
 
 @lru_cache

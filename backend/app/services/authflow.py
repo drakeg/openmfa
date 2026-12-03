@@ -1,5 +1,6 @@
 """Shared authentication logic: policy resolution, first factor, lockout, push."""
 import base64
+import secrets
 import time
 from datetime import timedelta
 
@@ -60,6 +61,9 @@ def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None
         user.locked = True
         user.locked_until = m.utcnow() + timedelta(minutes=policy.lockout_minutes) if policy.lockout_minutes else None
         audit.record(db, "auth", "user_locked", result="info", username=user.username, detail=f"after {user.failed_attempts} failures", **ctx)
+        from . import notify
+
+        notify.alert("user_locked", f"User locked: {user.username}", f"{user.username} was locked after {user.failed_attempts} failed attempts (source {ctx.get('source_ip', '') or 'unknown'}).")
 
 
 def register_success(user: m.User) -> None:
@@ -127,9 +131,20 @@ def send_oob(db: Session, user: m.User, cred: m.Credential) -> None:
 
 # ---------- push ----------
 
-def create_push(db: Session, user: m.User, context: dict, timeout: int) -> m.PushRequest:
+def create_push(db: Session, user: m.User, context: dict, timeout: int, number_match: bool = False) -> m.PushRequest:
+    """Create a push request and notify the user's devices. With number_match the user must tap the
+    number shown at sign-in; the phone only gets the three choices, never the answer."""
     pr = m.PushRequest(id=random_token(16), user_id=user.id, context=context, expires_at=m.utcnow() + timedelta(seconds=timeout))
+    if number_match:
+        nums = secrets.SystemRandom().sample(range(10, 100), 3)
+        pr.number = nums[0]
+        secrets.SystemRandom().shuffle(nums)
+        pr.choices = nums
     db.add(pr)
+    db.flush()
+    from . import notify
+
+    notify.push_to_devices(user.id, {"title": "Sign-in request", "body": f"{context.get('app', 'Sign-in')} - tap to review", "push_id": pr.id, "url": "/authenticator"})
     return pr
 
 

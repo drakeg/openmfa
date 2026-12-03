@@ -9,7 +9,7 @@ from datetime import timedelta
 import pyotp
 
 from app import models as m
-from app.db import Base, SessionLocal, engine
+from app.db import SessionLocal
 from app.main import bootstrap
 from app.security import encrypt, hash_password, lookup_hash, serial
 from app.services import authflow
@@ -22,7 +22,6 @@ PEOPLE = [
 
 
 def run():
-    Base.metadata.create_all(engine)
     bootstrap()
     rnd = random.Random(7)
     with SessionLocal() as db:

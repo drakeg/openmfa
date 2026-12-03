@@ -1,5 +1,17 @@
 # Releases
 
+## Unreleased — Sprint 2
+- Phone notifications for push sign-in requests (Web Push)
+- Push number matching (RADIUS, portal, help desk)
+- Per-IP rate limiting; trusted-proxy handling for client IPs
+- Database migrations (automatic at startup)
+- Optional HTTPS with Caddy in Docker Compose
+- Per-group RADIUS reply attributes
+- Scheduled directory sync; automatic cleanup
+- Email and Slack/Teams alerts; syslog/SIEM forwarding
+- PSKC token import (plain and encrypted)
+- Invite-only enrollment policy option
+
 ## Unreleased — v0.1.0 (MVP)
 - FreeRADIUS 3.2 integration (challenge, append, auto-push, OTP-only, accounting, client sync)
 - Push (Authenticator PWA), TOTP, hardware tokens, SMS, voice, backup codes, temporary codes

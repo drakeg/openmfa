@@ -14,9 +14,25 @@ Delivered
 Verified
 - 12 API tests; 7-step FreeRADIUS radclient E2E; browser push E2E (WebCrypto pairing → RADIUS challenge → Approve → Access-Accept); client-sync restart
 
-## Sprint 2 — Pilot hardening (next)
-- Web Push (VAPID) notifications for the Authenticator so users don't need the app open
-- Push number matching
-- Per-IP rate limiting on portal and staff sign-in
-- Alembic migrations
-- First live Docker Compose deployment on the LAN test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+## Sprint 2 — Pilot hardening (2026-12-02) ✅
+Delivered
+- Phone notifications for push (Web Push / VAPID) with an "enable notifications" flow in the Authenticator
+- Push number matching (RADIUS two-step challenge, portal, help desk identity checks); wrong number = denied + alert
+- Per-IP rate limiting on portal and staff sign-in (works across workers); `X-Forwarded-For` only from trusted proxies
+- Alembic migrations, auto-applied at startup; pre-migration databases are adopted automatically
+- HTTPS via an optional Caddy profile (Let's Encrypt or private CA)
+- Per-group RADIUS reply attributes (Class, Filter-Id, VLAN…)
+- Scheduled directory sync and automatic cleanup of expired data
+- Alerts by email and Slack/Teams webhook; syslog/SIEM forwarding
+- PSKC (RFC 6030) token import, plain or pre-shared-key encrypted
+- Policy option: enrollment link required when a user has no methods
+
+Verified
+- 22 API tests; 9-step FreeRADIUS E2E (adds reply attributes and number-matching push); browser number-match flow
+
+## Sprint 3 — Next
+- FIDO2 / WebAuthn (passkeys, security keys) for the portals
+- SAML 2.0 / OIDC identity provider for web apps
+- Upstream RADIUS first factor (proxy password checks to an existing RADIUS/NPS server)
+- Remember device in the portal
+- First live deployment on the LAN test host; NAS interop (pfSense, FortiGate, GlobalProtect)

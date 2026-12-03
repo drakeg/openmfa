@@ -8,9 +8,61 @@ from .security import read_session
 ROLE_RANK = {"auditor": 0, "helpdesk": 1, "admin": 2, "superadmin": 3}
 
 
+def _trusted(ip: str) -> bool:
+    import ipaddress
+
+    from .config import get_settings
+
+    spec = get_settings().trusted_proxies
+    if spec.strip() == "*":
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for part in spec.split(","):
+        try:
+            if part.strip() and addr in ipaddress.ip_network(part.strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def client_ip(request: Request) -> str:
+    """Real client IP. X-Forwarded-For is honored only from trusted proxies (right-most untrusted hop)."""
+    peer = request.client.host if request.client else ""
     fwd = request.headers.get("x-forwarded-for", "")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    if not fwd or not _trusted(peer):
+        return peer
+    from .config import get_settings
+
+    if get_settings().trusted_proxies.strip() == "*":
+        return fwd.split(",")[0].strip()
+    for hop in reversed([h.strip() for h in fwd.split(",") if h.strip()]):
+        if not _trusted(hop):
+            return hop
+    return peer
+
+
+RATE_WINDOW_MIN = 10
+RATE_MAX_FAILURES = 20
+
+
+def check_ip_rate(db: Session, ip: str, actions: tuple[str, ...]) -> None:
+    """Throttle an IP after too many recent failed sign-ins (counted from the audit log, so it
+    works across workers and restarts)."""
+    if not ip:
+        return
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    since = m.utcnow() - timedelta(minutes=RATE_WINDOW_MIN)
+    n = db.scalar(select(func.count(m.AuditEvent.id)).where(
+        m.AuditEvent.source_ip == ip, m.AuditEvent.result == "failure", m.AuditEvent.action.in_(actions), m.AuditEvent.ts >= since))
+    if n and n >= RATE_MAX_FAILURES:
+        raise HTTPException(429, f"Too many failed attempts from your network. Try again in {RATE_WINDOW_MIN} minutes.")
 
 
 def _bearer(authorization: str) -> str:

@@ -102,6 +102,9 @@ def temp_code(uid: int, body: TempCodeIn, request: Request, db: Session = Depend
     db.add(m.TempCode(user_id=u.id, code_hash=lookup_hash(code), expires_at=m.utcnow() + timedelta(hours=body.hours), uses_remaining=body.uses, issued_by=s.username, reason=body.reason[:300]))
     _log(db, s, request, "temp_code_issued", u, f"{body.hours}h, {body.uses} use(s): {body.reason}")
     db.commit()
+    from ..services import notify
+
+    notify.alert("temp_code_issued", f"Temporary code issued for {u.username}", f"{s.username} issued a {body.hours}h / {body.uses}-use temporary code for {u.username}. Reason: {body.reason}")
     return {"code": code, "expires_in_hours": body.hours, "uses": body.uses}
 
 
@@ -133,10 +136,11 @@ def verify_identity(uid: int, body: VerifyIn, request: Request, db: Session = De
     if body.method == m.CRED_PUSH:
         if not authflow.active_creds(u, policy, [m.CRED_PUSH]):
             raise HTTPException(400, "User has no push device")
-        pr = authflow.create_push(db, u, {"app": f"Help desk identity check ({s.display_name or s.username})", "type": "helpdesk"}, 90)
+        pr = authflow.create_push(db, u, {"app": f"Help desk identity check ({s.display_name or s.username})", "type": "helpdesk"}, 90,
+                                  number_match=policy.push_number_match)
         _log(db, s, request, "identity_push_sent", u, method="push")
         db.commit()
-        return {"push_id": pr.id}
+        return {"push_id": pr.id, "number": pr.number}
     creds = authflow.active_creds(u, policy, [body.method])
     if body.method not in (m.CRED_SMS, m.CRED_VOICE) or not creds:
         raise HTTPException(400, "User has no credential for that method")

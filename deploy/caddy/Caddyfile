@@ -1,0 +1,15 @@
+# HTTPS front end for OpenMFA.
+#   OPENMFA_DOMAIN  public DNS name (mfa.example.com) -> automatic Let's Encrypt certificate
+#   OPENMFA_TLS     ACME email (default), or "internal" for a private CA on a LAN
+{$OPENMFA_DOMAIN:localhost} {
+	tls {$OPENMFA_TLS:internal}
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy openmfa:8000
+}

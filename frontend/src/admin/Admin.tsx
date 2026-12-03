@@ -185,8 +185,9 @@ function AdminUser() {
   );
 }
 
-function ImportModal({ title, path, help, onClose }: { title: string; path: string; help: React.ReactNode; onClose: () => void }) {
+function ImportModal({ title, path, help, onClose, psk }: { title: string; path: string; help: React.ReactNode; onClose: () => void; psk?: boolean }) {
   const f = useRef<HTMLInputElement>(null);
+  const [key, setKey] = useState("");
   const [res, setRes] = useState<any>(null);
   const [err, setErr] = useState("");
   async function go() {
@@ -194,6 +195,7 @@ function ImportModal({ title, path, help, onClose }: { title: string; path: stri
     if (!file) return;
     const fd = new FormData();
     fd.append("file", file);
+    if (psk) fd.append("psk", key);
     try { setRes(await api(path, { realm: "staff", form: fd, method: "POST" })); } catch (e: any) { setErr(e.message); }
   }
   return (
@@ -201,7 +203,8 @@ function ImportModal({ title, path, help, onClose }: { title: string; path: stri
       <div className="stack">
         <p className="muted">{help}</p>
         <Err e={err} />
-        <input type="file" accept=".csv,text/csv" ref={f} />
+        <input type="file" accept={psk ? ".csv,.xml,.pskc,text/csv,text/xml" : ".csv,text/csv"} ref={f} />
+        {psk && <Field label="Pre-shared key (hex), for encrypted PSKC files" hint="Leave blank for CSV or unencrypted PSKC."><input className="mono" value={key} onChange={(e) => setKey(e.target.value)} /></Field>}
         {res && <div className="alert ok">Imported {res.created}{res.skipped !== undefined && `, skipped ${res.skipped}`}.{res.errors?.length > 0 && <ul>{res.errors.map((e: string) => <li key={e}>{e}</li>)}</ul>}</div>}
       </div>
     </Modal>
@@ -253,12 +256,14 @@ function Policies() {
     { key: "first_factor", label: "First factor", type: "select", options: [{ value: "directory", label: "Password (directory or local) + second factor" }, { value: "none", label: "Second factor only (password checked elsewhere)" }] },
     { key: "radius_mode", label: "RADIUS second-factor prompt", type: "select", options: [{ value: "both", label: "Challenge, or code appended to password" }, { value: "challenge", label: "Challenge only (prompt for code)" }, { value: "append", label: "Appended code only (password+123456)" }] },
     { key: "auto_push", label: "Send push automatically when the user has a push device", type: "bool", full: true },
+    { key: "push_number_match", label: "Number matching: user must tap the number shown at sign-in", type: "bool", full: true, hint: "Stops approvals of push requests the user didn't start. Over RADIUS this adds one step: the VPN shows the number, the user taps it, then presses Enter." },
     { key: "push_timeout", label: "Push timeout (seconds)", type: "number", hint: "Keep below your VPN/NAS RADIUS timeout." },
     { key: "no_credential_action", label: "Users with no sign-in method", type: "select", options: [{ value: "reject", label: "Reject" }, { value: "allow", label: "Allow (password only) — rollout grace" }, { value: "allow_until", label: "Allow until a date" }] },
     { key: "grace_until", label: "Grace period ends", type: "datetime", show: (v) => v.no_credential_action === "allow_until" },
     { key: "lockout_threshold", label: "Lock after failed attempts", type: "number", hint: "0 disables lockout" },
     { key: "lockout_minutes", label: "Auto-unlock after (minutes)", type: "number", hint: "0 = stay locked until the help desk unlocks" },
     { key: "allow_self_enroll", label: "Users can add methods in the self-service portal", type: "bool" },
+    { key: "enroll_requires_invite", label: "Users with no methods need an enrollment link (password alone isn't enough)", type: "bool" },
     { key: "max_credentials", label: "Max methods per user", type: "number" },
     { key: "temp_code_max_hours", label: "Max temporary code validity (hours)", type: "number" },
     { key: "is_default", label: "Default policy", type: "bool", hint: "Applies when no user, group or RADIUS client policy matches." },
@@ -269,7 +274,7 @@ function Policies() {
     columns={[
       { label: "Policy", render: (r) => <><b>{r.name}</b> {r.is_default && <Badge kind="info">default</Badge>}<div className="small muted">{r.description}</div></> },
       { label: "Methods", render: (r) => <span className="small">{r.allowed_methods.map((m: string) => METHOD_LABEL[m]).join(", ")}</span> },
-      { label: "RADIUS", render: (r) => <span className="small">{r.first_factor === "none" ? "OTP only" : "password + "}{r.radius_mode}{r.auto_push && ", auto-push"}</span> },
+      { label: "RADIUS", render: (r) => <span className="small">{r.first_factor === "none" ? "OTP only" : "password + "}{r.radius_mode}{r.auto_push && ", auto-push"}{r.push_number_match && ", number match"}</span> },
       { label: "Lockout", render: (r) => <span className="small">{r.lockout_threshold ? `${r.lockout_threshold} tries / ${r.lockout_minutes || "∞"} min` : "off"}</span> },
     ]} />;
 }
@@ -277,9 +282,11 @@ function Policies() {
 function Groups() {
   const refs = useRefs();
   return <ConfigList title="Groups" sub="Group users to apply a policy. Directory users can map from an LDAP group DN." path="/api/admin/groups"
-    specs={[{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "policy_id", label: "Policy", type: "select", options: refs.policyOpts }, { key: "ldap_group_dn", label: "LDAP group DN (optional)", full: true }]}
-    blank={{ name: "", policy_id: null }}
-    columns={[{ label: "Group", render: (r) => <><b>{r.name}</b><div className="small muted">{r.description}</div></> }, { label: "Policy", render: (r) => refs.policyOpts.find((p) => p.value === r.policy_id)?.label }]} />;
+    specs={[{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "policy_id", label: "Policy", type: "select", options: refs.policyOpts }, { key: "ldap_group_dn", label: "LDAP group DN (optional)", full: true },
+      { key: "reply_attributes", label: "RADIUS reply attributes on Access-Accept", type: "kv", hint: "One per line, e.g. Class = vpn-admins, Filter-Id = full-access, Tunnel-Private-Group-Id = 20. Use attribute names from the FreeRADIUS dictionary." }]}
+    blank={{ name: "", policy_id: null, reply_attributes: {} }}
+    columns={[{ label: "Group", render: (r) => <><b>{r.name}</b><div className="small muted">{r.description}</div></> }, { label: "Policy", render: (r) => refs.policyOpts.find((p) => p.value === r.policy_id)?.label },
+      { label: "Reply attributes", render: (r) => <span className="small mono">{Object.entries(r.reply_attributes || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "—"}</span> }]} />;
 }
 
 function RadiusClients() {
@@ -331,8 +338,9 @@ function Directories() {
           { key: "start_tls", label: "Use StartTLS (ldap://)", type: "bool" }, { key: "verify_tls", label: "Verify TLS certificate", type: "bool" },
           { key: "auto_provision", label: "Auto-create users on first sign-in", type: "bool" }, { key: "enabled", label: "Enabled", type: "bool" },
           { key: "priority", label: "Priority (lower first)", type: "number" },
+          { key: "sync_interval_minutes", label: "Automatic sync every (minutes)", type: "number", hint: "0 = manual only. 60 is a good default." },
         ]}
-        blank={{ name: "", kind: "ad", url: "ldaps://", base_dn: "", user_filter: "(&(objectClass=user)(sAMAccountName={username}))", sync_filter: "(&(objectClass=user)(objectCategory=person))", username_attr: "sAMAccountName", display_attr: "displayName", email_attr: "mail", phone_attr: "mobile", verify_tls: true, auto_provision: true, enabled: true, priority: 10 }}
+        blank={{ name: "", kind: "ad", url: "ldaps://", sync_interval_minutes: 60, base_dn: "", user_filter: "(&(objectClass=user)(sAMAccountName={username}))", sync_filter: "(&(objectClass=user)(objectCategory=person))", username_attr: "sAMAccountName", display_attr: "displayName", email_attr: "mail", phone_attr: "mobile", verify_tls: true, auto_provision: true, enabled: true, priority: 10 }}
         extraActions={(r, reload) => <>
           <button className="btn sm" onClick={() => setTest(r)}>Test</button>
           <button className="btn sm" onClick={async () => { toast("Sync started…"); const s = await api(`/api/admin/directories/${r.id}/sync`, { realm: "staff", method: "POST" }); toast(s.message, !s.ok); reload(); }}>Sync now</button>
@@ -393,8 +401,8 @@ function Tokens() {
           </table>
         )}
       </div>
-      {imp && <ImportModal title="Import token seeds" path="/api/admin/tokens/import" onClose={() => { setImp(false); list.reload(); }}
-        help={<>CSV: <code>serial,secret,format,type,digits,period,algorithm,model</code>. <code>format</code> is <code>hex</code> or <code>base32</code>; <code>type</code> is <code>totp</code> or <code>hotp</code>. Seeds are encrypted at rest. Delete the seed file after import.</>} />}
+      {imp && <ImportModal psk title="Import token seeds" path="/api/admin/tokens/import" onClose={() => { setImp(false); list.reload(); }}
+        help={<>PSKC (RFC 6030) XML from your token vendor, plain or encrypted with a pre-shared key, or CSV: <code>serial,secret,format,type,digits,period,algorithm,model</code>. <code>format</code> is <code>hex</code> or <code>base32</code>; <code>type</code> is <code>totp</code> or <code>hotp</code>. Seeds are encrypted at rest. Delete the seed file after import.</>} />}
     </>
   );
 }
@@ -539,16 +547,35 @@ function Settings() {
       { key: "username", label: "Username" }, { key: "password", label: "Password", type: "password" }, { key: "starttls", label: "Use STARTTLS", type: "bool" },
     ],
     enrollment: [{ key: "invite_hours", label: "Enrollment link validity (hours)", type: "number" }, { key: "issuer", label: "Name shown in authenticator apps" }],
+    alerts: [
+      { key: "emails", label: "Email alerts to", hint: "Comma-separated addresses. Uses the Email settings.", full: true },
+      { key: "webhook_url", label: "Webhook URL", hint: "Slack or Teams incoming webhook, or any endpoint accepting JSON.", full: true },
+      { key: "on_push_denied", label: "A user denies a push or picks the wrong number", type: "bool", full: true },
+      { key: "on_lockout", label: "A user is locked out", type: "bool", full: true },
+      { key: "on_staff_login_failure", label: "A staff sign-in fails", type: "bool", full: true },
+      { key: "on_temp_code", label: "The help desk issues a temporary code", type: "bool", full: true },
+    ],
+    syslog: [
+      { key: "enabled", label: "Forward audit events to syslog / SIEM", type: "bool", full: true },
+      { key: "host", label: "Host" }, { key: "port", label: "Port", type: "number" },
+      { key: "protocol", label: "Protocol", type: "select", options: [{ value: "udp", label: "UDP" }, { value: "tcp", label: "TCP" }] },
+      { key: "format", label: "Format", type: "select", options: [{ value: "rfc5424", label: "RFC 5424" }, { value: "rfc3164", label: "RFC 3164 (BSD)" }] },
+    ],
   };
   if (!s.data || !v) return <Err e={s.error} />;
   return (
     <>
       <PageHead title="Settings" />
-      <div className="tabs">{[["branding", "Branding"], ["sms", "SMS & voice"], ["email", "Email"], ["enrollment", "Enrollment"]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
+      <div className="tabs">{[["branding", "Branding"], ["sms", "SMS & voice"], ["email", "Email"], ["enrollment", "Enrollment"], ["alerts", "Alerts"], ["syslog", "Syslog / SIEM"]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
       <div className="card stack">
         <FormFields specs={specs[tab]} value={v} onChange={setV} />
         <div className="row">
           <button className="btn primary" onClick={async () => { try { await api(`/api/admin/settings/${tab}`, { realm: "staff", method: "PUT", body: v }); toast("Settings saved"); s.reload(); } catch (e: any) { toast(e.message, true); } }}>Save</button>
+          {(tab === "alerts" || tab === "syslog") && <>
+            <span style={{ flex: 1 }} />
+            <span className="small faint">Save first, then</span>
+            <button className="btn" onClick={async () => { const r = await api(`/api/admin/settings/test/${tab === "alerts" ? "alert" : "syslog"}`, { realm: "staff", body: { to: "" } }); toast(r.message, !r.ok); }}>Send test</button>
+          </>}
           {(tab === "sms" || tab === "email") && <>
             <span style={{ flex: 1 }} />
             <input style={{ maxWidth: 240 }} placeholder={tab === "sms" ? "+15551234567" : "you@example.com"} value={testTo} onChange={(e) => setTestTo(e.target.value)} />
