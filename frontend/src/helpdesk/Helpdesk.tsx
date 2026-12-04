@@ -266,6 +266,7 @@ function Invite({ user, onClose }: { user: any; onClose: () => void }) {
         <p className="muted">The link signs the user straight into the self-service portal so they can add a sign-in method. Use it for new users or users who lost every method.</p>
         {res && <>
           <div className="alert ok">{res.emailed ? `Emailed to ${user.email}.` : "Link created. Share it with the user securely."} Expires in {res.expires_in_hours} hours.</div>
+          <div style={{ textAlign: "center" }}><img className="qr" src={res.qr} alt="Enrollment QR code" /><div className="small muted">The user can scan this with their phone to enroll right now.</div></div>
           <div className="secret mono small">{res.url}</div>
           <button className="btn sm" onClick={() => navigator.clipboard.writeText(res.url)}>Copy link</button>
         </>}

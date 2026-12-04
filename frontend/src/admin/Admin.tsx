@@ -522,6 +522,29 @@ function ApiKeys() {
   );
 }
 
+function PortalQr() {
+  const q = useLoad(() => api("/api/admin/portal-qr", { realm: "staff" }));
+  if (!q.data) return null;
+  const print = () => {
+    const w = window.open("", "_blank");
+    if (!w) return;
+    w.document.write(`<html><body style="font-family:system-ui;text-align:center;padding:40px"><h1>Set up sign-in verification</h1><p style="font-size:18px">Scan with your phone camera, sign in, and add a sign-in method.</p><img src="${q.data.qr}" style="width:320px"/><p style="font-size:16px">${q.data.url}</p></body></html>`);
+    w.document.close();
+    w.print();
+  };
+  return (
+    <div className="card row wrap" style={{ marginBottom: 16, alignItems: "center" }}>
+      <img className="qr" src={q.data.qr} alt="Portal QR code" />
+      <div className="stack" style={{ flex: 1 }}>
+        <h2 style={{ margin: 0 }}>Enrollment QR code</h2>
+        <p className="muted">Users scan this to open the self-service portal, sign in and add a sign-in method. Put it on posters, onboarding emails or badges. Personal one-time QR codes come from the help desk's <b>Enrollment link</b>.</p>
+        <div className="mono small">{q.data.url}</div>
+        <div className="row"><button className="btn primary" onClick={print}>Print poster</button><a className="btn" href={q.data.qr} download="enroll-qr.svg">Download QR</a></div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- settings ---------------- */
 function Settings() {
   const s = useLoad(() => api("/api/admin/settings", { realm: "staff" }));
@@ -568,6 +591,7 @@ function Settings() {
     <>
       <PageHead title="Settings" />
       <div className="tabs">{[["branding", "Branding"], ["sms", "SMS & voice"], ["email", "Email"], ["enrollment", "Enrollment"], ["alerts", "Alerts"], ["syslog", "Syslog / SIEM"]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
+      {tab === "enrollment" && <PortalQr />}
       <div className="card stack">
         <FormFields specs={specs[tab]} value={v} onChange={setV} />
         <div className="row">

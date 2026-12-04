@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..config import get_settings as get_app_settings
 from ..db import get_db
 from ..deps import client_ip, staff_user
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
@@ -514,6 +515,13 @@ def revoke_key(kid: int, request: Request, db: Session = Depends(get_db), s=Depe
 
 
 # ---------------- settings ----------------
+
+@router.get("/portal-qr")
+def portal_qr(s=Depends(reader)):
+    """QR code for posters, onboarding emails and badges: opens the self-service portal."""
+    url = get_app_settings().public_url.rstrip("/") + "/"
+    return {"url": url, "qr": cs.qr(url)}
+
 
 @router.get("/settings")
 def get_settings_all(db: Session = Depends(get_db), s=Depends(admin)):
