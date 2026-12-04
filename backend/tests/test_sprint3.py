@@ -133,3 +133,11 @@ def test_upstream_radius_first_factor(client, monkeypatch):
         for d in db.query(m.Directory).filter_by(kind="radius"):
             d.enabled = False
         db.commit()
+
+
+def test_enrollment_qr_codes(client, staff_token, make_user):
+    r = client.get("/api/admin/portal-qr", headers=staff_token).json()
+    assert r["qr"].startswith("data:image/svg+xml") and r["url"].endswith("/")
+    uid, _ = make_user()
+    inv = client.post(f"/api/helpdesk/users/{uid}/invite", headers=staff_token).json()
+    assert inv["qr"].startswith("data:image/svg+xml") and "/enroll#" in inv["url"]

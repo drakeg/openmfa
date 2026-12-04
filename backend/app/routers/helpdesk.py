@@ -266,7 +266,9 @@ def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(
             sent = False
     _log(db, s, request, "enrollment_invite_sent", u, "emailed" if sent else "link only")
     db.commit()
-    return {"url": url, "emailed": sent, "expires_in_hours": hours}
+    from ..services.credentials import qr
+
+    return {"url": url, "qr": qr(url), "emailed": sent, "expires_in_hours": hours}
 
 
 @router.post("/users/{uid}/forget-devices")

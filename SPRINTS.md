@@ -42,8 +42,17 @@ Verified
 - Chrome virtual authenticator: passkey enrollment and sign-in through the real UI
 - Upstream RADIUS against a separate RADIUS server: right/wrong password, wrong secret
 
-## Sprint 4 — Next
-- OIDC identity provider (single sign-on for web apps), then SAML 2.0
+## Sprint 4 — Single sign-on + professional polish (planned)
+Single sign-on
+- OIDC identity provider: authorization code + PKCE, discovery, JWKS, MFA at sign-in, per-app client registration in the admin console
+- SAML 2.0 IdP: metadata, signed assertions, per-app SP config
 - Passkeys for staff consoles
-- Admin dashboard: per-RADIUS-client stats
-- First live deployment on the LAN test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+
+Design polish (all three interfaces: admin, help desk, user portal + Authenticator)
+- Logo upload in branding; dark mode
+- Tables: sorting, column filters, bulk actions (users, tokens, audit)
+- Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
+- Responsive help desk for tablets/phones
+- Screenshot review of every screen against a short style guide
+
+Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
