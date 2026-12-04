@@ -6,6 +6,7 @@ import { Can, staffCtx } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
 import { Badge, Err, Field, Icon, Modal, Status, useLoad, useToast } from "../ui";
 import { EditModal, FormFields, Spec } from "./Form";
+import SsoApps from "./SsoApps";
 
 const NAV: NavItem[] = [
   { to: "/admin", label: "Dashboard", icon: "chart", section: "Overview" },
@@ -15,6 +16,7 @@ const NAV: NavItem[] = [
   { to: "/admin/tokens", label: "Hardware tokens", icon: "token", section: "Identity" },
   { to: "/admin/policies", label: "Policies", icon: "policy", section: "Access" },
   { to: "/admin/radius", label: "RADIUS clients", icon: "server", section: "Access" },
+  { to: "/admin/apps", label: "Apps (single sign-on)", icon: "key", section: "Access" },
   { to: "/admin/audit", label: "Audit log", icon: "log", section: "Monitoring" },
   { to: "/admin/staff", label: "Staff accounts", icon: "lock", section: "System", minRole: "admin" },
   { to: "/admin/api-keys", label: "API keys", icon: "api", section: "System", minRole: "admin" },
@@ -38,6 +40,7 @@ export default function Admin() {
               <Route path="tokens" element={<Tokens />} />
               <Route path="policies" element={<Policies />} />
               <Route path="radius" element={<RadiusClients />} />
+              <Route path="apps" element={<SsoApps />} />
               <Route path="audit" element={<Audit />} />
               <Route path="staff" element={<StaffAccounts />} />
               <Route path="api-keys" element={<ApiKeys />} />

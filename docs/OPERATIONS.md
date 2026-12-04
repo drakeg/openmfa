@@ -54,3 +54,15 @@ with SessionLocal() as db:
     s.mfa_enrolled = False; s.totp_secret_enc = ""; s.failed_attempts = 0; db.commit()
 EOF
 ```
+
+## Single sign-on (OpenID Connect)
+
+Admin console → **Apps (single sign-on)** → **Add app**. Enter the app's redirect URI and copy the client ID and secret (shown once).
+In the app, use:
+
+- Issuer / discovery: `OPENMFA_PUBLIC_URL/.well-known/openid-configuration`
+- Scopes: `openid profile email groups`
+- Client authentication: `client_secret_basic` or `client_secret_post`; public apps (SPA/mobile) use PKCE with no secret
+
+Every app sign-in asks for the password and MFA (a remembered device counts, per policy). Restrict an app to groups to control who can use it.
+`OPENMFA_PUBLIC_URL` must be the exact external URL, because it is the token issuer. The signing key is created on first use and stored encrypted.

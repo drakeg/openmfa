@@ -11,7 +11,7 @@ function finish(r: any, username: string, onDone: (t: string) => void) {
 
 type Step = { mfa_required: boolean; ticket?: string; methods?: string[]; token?: string; display_name?: string; can_remember?: boolean; remember_days?: number };
 
-export default function Login({ onDone }: { onDone: (token: string) => void }) {
+export default function Login({ onDone, subtitle }: { onDone: (token: string) => void; subtitle?: string }) {
   const b = useBrand();
   const [u, setU] = useState("");
   const [p, setP] = useState("");
@@ -43,7 +43,7 @@ export default function Login({ onDone }: { onDone: (token: string) => void }) {
         <div className="card">
           {!step ? (
             <form className="stack" onSubmit={submit}>
-              <div><h1>Sign in</h1><p className="muted">Manage the sign-in methods that protect your account.</p></div>
+              <div><h1>Sign in</h1><p className="muted">{subtitle || "Manage the sign-in methods that protect your account."}</p></div>
               <Err e={err} />
               <label className="field"><span>Username</span><input autoFocus autoComplete="username" value={u} onChange={(e) => setU(e.target.value)} required /></label>
               <label className="field"><span>Password</span><input type="password" autoComplete="current-password" value={p} onChange={(e) => setP(e.target.value)} required /></label>

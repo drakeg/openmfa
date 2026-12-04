@@ -1,5 +1,9 @@
 # Releases
 
+## Unreleased — Sprint 4
+- Single sign-on for web apps with OpenID Connect: discovery, JWKS, authorization code with PKCE, userinfo
+- MFA at every app sign-in; per-app access by group; admin console page to add apps and rotate secrets
+
 ## Unreleased — Sprint 3
 - Passkeys and security keys (WebAuthn) in the self-service portal
 - Remember this device (policy), forget devices (user and help desk)

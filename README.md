@@ -33,7 +33,8 @@
 | Push approval with phone notifications and number matching | ✅ |
 | Authenticator apps, SMS, voice, hardware tokens, backup and temporary codes | ✅ |
 | Self-service portal, help desk console, admin console | ✅ |
-| SAML / OIDC identity provider | 🔜 |
+| Single sign-on for web apps (OpenID Connect) | ✅ |
+| SAML 2.0 identity provider | 🔜 |
 | Passkeys / security keys (WebAuthn) in the portal | ✅ |
 | Password check against an existing RADIUS / NPS server | ✅ |
 | Windows / macOS logon integration | 🔜 |
