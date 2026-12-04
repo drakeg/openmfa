@@ -87,7 +87,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                     <td className="small muted">Last used {ago(c.last_used_at)}</td>
                     <td style={{ textAlign: "right" }}>
                       <div className="row" style={{ justifyContent: "flex-end" }}>
-                        {c.type !== "backup_codes" && c.status === "active" && <button className="btn sm" onClick={() => setTesting(c)}>Test</button>}
+                        {!["backup_codes", "webauthn"].includes(c.type) && c.status === "active" && <button className="btn sm" onClick={() => setTesting(c)}>Test</button>}
                         {c.type === "backup_codes" && <button className="btn sm" onClick={() => setAdding(true)}>Regenerate</button>}
                         <button className="btn sm ghost" onClick={() => setRenaming(c)}>Rename</button>
                         <button className="btn sm danger" onClick={() => remove(c)}>Remove</button>
@@ -122,6 +122,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             <p className="muted">Turn off the authenticator app and push methods on your old phone right away. Your other methods keep working.</p>
             <div><button className="btn danger" onClick={() => setLost(true)}>Report lost phone</button></div>
             {(b.support_phone || b.support_email) && <p className="small muted">Help desk: {b.support_phone} {b.support_email && <a href={`mailto:${b.support_email}`}>{b.support_email}</a>}</p>}
+            <div><button className="btn sm" onClick={async () => { await api("/api/portal/forget-devices", { realm: "user", method: "POST" }); try { localStorage.removeItem(`omfa.device.${user.username.toLowerCase()}`); } catch { /* ignore */ } toast("Remembered devices forgotten"); }}>Forget remembered devices</button></div>
             <Badge kind="info">Signed in as {user.username}</Badge>
           </div>
         </div>

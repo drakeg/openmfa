@@ -1,5 +1,7 @@
 """End-user self-service portal API."""
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -8,8 +10,8 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..db import get_db
 from ..deps import check_ip_rate, client_ip, portal_user
-from ..security import lookup_hash, make_session, read_session
-from ..services import audit, authflow
+from ..security import lookup_hash, make_session, read_session, serial
+from ..services import audit, authflow, settings_store, webauthn_svc
 from ..services import credentials as cs
 from ..services.otp import verify_any
 
@@ -19,16 +21,33 @@ router = APIRouter(prefix="/api/portal", tags=["portal"])
 class LoginIn(BaseModel):
     username: str
     password: str
+    device_token: str = ""
 
 
 class TicketIn(BaseModel):
     ticket: str
     code: str = ""
     method: str = ""
+    remember: bool = False
+    wa_ticket: str = ""
+    credential: dict | None = None
 
 
-def _session(user: m.User, scope: str) -> dict:
-    return {"token": make_session(str(user.id), "user", {"scope": scope}), "user": me_dict(user)}
+def _session(user: m.User, scope: str, remember_days: int = 0) -> dict:
+    out = {"token": make_session(str(user.id), "user", {"scope": scope}), "user": me_dict(user)}
+    if remember_days > 0:
+        out["device_token"] = make_session(str(user.id), "user-device", {"u": user.username}, minutes=remember_days * 1440)
+    return out
+
+
+def _remembered(user: m.User, token: str) -> bool:
+    if not token:
+        return False
+    c = read_session(token, "user-device")
+    if not c or int(c["sub"]) != user.id:
+        return False
+    issued = datetime.fromtimestamp(c["iat"], timezone.utc).replace(tzinfo=None)
+    return not user.remember_revoked_at or issued > user.remember_revoked_at
 
 
 def me_dict(u: m.User) -> dict:
@@ -71,6 +90,11 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="enroll", detail="first-factor only (no credentials yet)")
         db.commit()
         return {"mfa_required": False, **_session(user, "enroll")}
+    if policy.remember_device_days > 0 and _remembered(user, body.device_token):
+        authflow.register_success(user)
+        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="remembered_device")
+        db.commit()
+        return {"mfa_required": False, **_session(user, "full")}
     db.commit()
     methods = sorted({c.type for c in creds})
     return {
@@ -78,6 +102,8 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         "ticket": make_session(str(user.id), "user-mfa", minutes=5),
         "methods": methods,
         "display_name": user.display_name or user.username,
+        "can_remember": policy.remember_device_days > 0,
+        "remember_days": policy.remember_device_days,
     }
 
 
@@ -96,7 +122,31 @@ def login_verify(body: TicketIn, request: Request, db: Session = Depends(get_db)
     authflow.register_success(user)
     audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method=method)
     db.commit()
-    return _session(user, "full")
+    return _session(user, "full", policy.remember_device_days if body.remember else 0)
+
+
+@router.post("/login/webauthn/begin")
+def login_webauthn_begin(body: TicketIn, db: Session = Depends(get_db)):
+    user = _ticket_user(db, body.ticket)
+    return webauthn_svc.authentication_options(user)
+
+
+@router.post("/login/webauthn/finish")
+def login_webauthn_finish(body: TicketIn, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    check_ip_rate(db, ip, ("login",))
+    user = _ticket_user(db, body.ticket)
+    policy = authflow.resolve_policy(db, user)
+    cred = webauthn_svc.verify_authentication(user, body.wa_ticket, body.credential or {}) if m.CRED_WEBAUTHN in policy.allowed_methods else None
+    if not cred:
+        authflow.register_failure(db, user, policy, source_ip=ip)
+        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="webauthn", detail="passkey verification failed")
+        db.commit()
+        raise HTTPException(401, "That passkey didn't work. Try again or use another method.")
+    authflow.register_success(user)
+    audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="webauthn")
+    db.commit()
+    return _session(user, "full", policy.remember_device_days if body.remember else 0)
 
 
 @router.post("/login/send")
@@ -119,7 +169,7 @@ def login_send(body: TicketIn, request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/login/push/{push_id}")
-def login_push_status(push_id: str, ticket: str, request: Request, db: Session = Depends(get_db)):
+def login_push_status(push_id: str, ticket: str, request: Request, remember: bool = False, db: Session = Depends(get_db)):
     user = _ticket_user(db, ticket)
     pr = db.get(m.PushRequest, push_id)
     if not pr or pr.user_id != user.id:
@@ -131,7 +181,7 @@ def login_push_status(push_id: str, ticket: str, request: Request, db: Session =
         audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=client_ip(request), method="push")
         pr.status = "consumed"
         db.commit()
-        return {"status": "approved", **_session(user, "full")}
+        return {"status": "approved", **_session(user, "full", authflow.resolve_policy(db, user).remember_device_days if remember else 0)}
     db.commit()
     return {"status": pr.status}
 
@@ -194,6 +244,10 @@ def enroll(body: EnrollIn, request: Request, user: m.User = Depends(portal_user)
         _log(db, user, request, "credential_added", f"{c.type} {c.serial}")
         db.commit()
         return {"credential": cs.serialize(c)}
+    elif body.type == m.CRED_WEBAUTHN:
+        if m.CRED_WEBAUTHN not in policy.allowed_methods:
+            raise HTTPException(400, "Passkeys are not allowed by policy")
+        res = webauthn_svc.registration_options(user, settings_store.get(db, "branding")["org_name"])
     elif body.type == m.CRED_BACKUP:
         if m.CRED_BACKUP not in policy.allowed_methods:
             raise HTTPException(400, "Backup codes are not allowed by policy")
@@ -216,6 +270,31 @@ def confirm(cred_id: int, body: ConfirmIn, request: Request, user: m.User = Depe
     _log(db, user, request, "credential_added", f"{c.type} {c.serial}")
     db.commit()
     return {"credential": cs.serialize(c)}
+
+
+class WebauthnFinishIn(BaseModel):
+    wa_ticket: str
+    credential: dict
+    name: str = ""
+
+
+@router.post("/credentials/webauthn/finish")
+def webauthn_finish(body: WebauthnFinishIn, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    data = webauthn_svc.verify_registration(user, body.wa_ticket, body.credential)
+    c = m.Credential(user_id=user.id, type=m.CRED_WEBAUTHN, serial=serial("OMPK"), name=(body.name or "Passkey")[:100], status="active", data=data)
+    db.add(c)
+    db.flush()
+    _log(db, user, request, "credential_added", f"webauthn {c.serial}")
+    db.commit()
+    return {"credential": cs.serialize(c)}
+
+
+@router.post("/forget-devices")
+def forget_devices(request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    user.remember_revoked_at = m.utcnow()
+    _log(db, user, request, "remembered_devices_revoked")
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/push-pair-status")

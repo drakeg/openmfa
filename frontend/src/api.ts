@@ -82,4 +82,6 @@ export const METHOD_LABEL: Record<string, string> = {
   grace: "Grace (no credential)",
   oob: "One-time code",
   enroll: "Enrollment sign-in",
+  webauthn: "Passkey / security key",
+  remembered_device: "Remembered device",
 };

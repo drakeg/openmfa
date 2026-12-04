@@ -101,6 +101,7 @@ export function UserDetail({ base }: { base: string }) {
           <button className="btn" onClick={() => setModal("temp")}>Temporary code</button>
           <button className="btn" onClick={() => setModal("invite")}>Enrollment link</button>
           <button className="btn" onClick={() => setModal("hardware")}>Assign token</button>
+          <button className="btn" onClick={() => confirm("Sign the user out of all remembered devices? They'll need MFA again in the portal.") && act(`/api/helpdesk/users/${u.id}/forget-devices`, "Remembered devices forgotten")}>Forget devices</button>
         </Can>}
       />
       {u.locked && <div className="alert err" style={{ marginBottom: 16 }}>Locked after {u.failed_attempts} failed attempts{u.locked_until ? `, unlocks automatically ${fmtDate(u.locked_until)}` : " — stays locked until unlocked here"}.</div>}

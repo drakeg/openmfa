@@ -21,7 +21,7 @@ const NAV: NavItem[] = [
   { to: "/admin/settings", label: "Settings", icon: "gear", section: "System", minRole: "admin" },
   { to: "/helpdesk", label: "Help desk console", icon: "help", section: "System" },
 ];
-const METHODS = ["push", "totp", "hardware", "sms", "voice", "backup_codes"];
+const METHODS = ["push", "totp", "webauthn", "hardware", "sms", "voice", "backup_codes"];
 
 export default function Admin() {
   return (
@@ -265,6 +265,7 @@ function Policies() {
     { key: "allow_self_enroll", label: "Users can add methods in the self-service portal", type: "bool" },
     { key: "enroll_requires_invite", label: "Users with no methods need an enrollment link (password alone isn't enough)", type: "bool" },
     { key: "max_credentials", label: "Max methods per user", type: "number" },
+    { key: "remember_device_days", label: "Portal: remember device for (days)", type: "number", hint: "0 = always ask for MFA in the self-service portal. Never applies to RADIUS." },
     { key: "temp_code_max_hours", label: "Max temporary code validity (hours)", type: "number" },
     { key: "is_default", label: "Default policy", type: "bool", hint: "Applies when no user, group or RADIUS client policy matches." },
   ];
@@ -328,9 +329,9 @@ function Directories() {
       <ConfigList title="Directories" sub="Validate passwords against Active Directory / LDAP and import users. Users are created automatically on first successful sign-in."
         path="/api/admin/directories"
         specs={[
-          { key: "name", label: "Name" }, { key: "kind", label: "Type", type: "select", options: [{ value: "ad", label: "Active Directory" }, { value: "ldap", label: "OpenLDAP / other" }] },
-          { key: "url", label: "Server URL", hint: "ldaps://dc1.corp.example.com:636", full: true },
-          { key: "bind_dn", label: "Service account DN / UPN" }, { key: "bind_password", label: "Service account password", type: "password" },
+          { key: "name", label: "Name" }, { key: "kind", label: "Type", type: "select", options: [{ value: "ad", label: "Active Directory" }, { value: "ldap", label: "OpenLDAP / other" }, { value: "radius", label: "RADIUS server (NPS, FreeRADIUS…) — password check only" }] },
+          { key: "url", label: "Server URL", hint: "LDAP: ldaps://dc1.corp.example.com:636 · RADIUS: 10.0.0.5:1812 (add OpenMFA as a RADIUS client there)", full: true },
+          { key: "bind_dn", label: "Service account DN / UPN" }, { key: "bind_password", label: "Service account password / RADIUS shared secret", type: "password" },
           { key: "base_dn", label: "Base DN", full: true }, { key: "user_filter", label: "User lookup filter", hint: "{username} is replaced", full: true },
           { key: "sync_filter", label: "Sync filter", full: true }, { key: "required_group_dn", label: "Only members of group DN (optional)", full: true },
           { key: "username_attr", label: "Username attribute" }, { key: "display_attr", label: "Display name attribute" },

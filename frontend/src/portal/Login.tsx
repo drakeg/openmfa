@@ -1,8 +1,15 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, METHOD_LABEL } from "../api";
 import { CodeInput, Err, Icon, Logo, METHOD_ICON, useBrand } from "../ui";
+import { usePasskey, webauthnSupported } from "../webauthn";
 
-type Step = { mfa_required: boolean; ticket?: string; methods?: string[]; token?: string; display_name?: string };
+const devKey = (u: string) => `omfa.device.${u.toLowerCase()}`;
+function finish(r: any, username: string, onDone: (t: string) => void) {
+  try { if (r.device_token) localStorage.setItem(devKey(username), r.device_token); } catch { /* storage unavailable */ }
+  onDone(r.token);
+}
+
+type Step = { mfa_required: boolean; ticket?: string; methods?: string[]; token?: string; display_name?: string; can_remember?: boolean; remember_days?: number };
 
 export default function Login({ onDone }: { onDone: (token: string) => void }) {
   const b = useBrand();
@@ -17,7 +24,9 @@ export default function Login({ onDone }: { onDone: (token: string) => void }) {
     setErr("");
     setBusy(true);
     try {
-      const r = await api<Step>("/api/portal/login", { body: { username: u, password: p } });
+      let device_token = "";
+      try { device_token = localStorage.getItem(devKey(u)) || ""; } catch { /* ignore */ }
+      const r = await api<Step>("/api/portal/login", { body: { username: u, password: p, device_token } });
       if (!r.mfa_required && r.token) onDone(r.token);
       else setStep(r);
     } catch (e: any) {
@@ -41,7 +50,7 @@ export default function Login({ onDone }: { onDone: (token: string) => void }) {
               <button className="btn primary block lg" disabled={busy}>{busy ? "Signing in…" : "Continue"}</button>
             </form>
           ) : (
-            <MfaStep step={step} onDone={onDone} onBack={() => { setStep(null); setP(""); }} />
+            <MfaStep step={step} username={u} onDone={onDone} onBack={() => { setStep(null); setP(""); }} />
           )}
         </div>
         {(b.support_email || b.support_phone) && (
@@ -54,7 +63,8 @@ export default function Login({ onDone }: { onDone: (token: string) => void }) {
   );
 }
 
-function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => void; onBack: () => void }) {
+function MfaStep({ step, username, onDone, onBack }: { step: Step; username: string; onDone: (t: string) => void; onBack: () => void }) {
+  const [remember, setRemember] = useState(false);
   const methods = step.methods || [];
   const codeable = methods.some((m) => ["totp", "hardware", "backup_codes"].includes(m));
   const [code, setCode] = useState("");
@@ -69,8 +79,8 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
     e?.preventDefault();
     setErr("");
     try {
-      const r = await api("/api/portal/login/verify", { body: { ticket: step.ticket, code } });
-      onDone(r.token);
+      const r = await api("/api/portal/login/verify", { body: { ticket: step.ticket, code, remember } });
+      finish(r, username, onDone);
     } catch (e: any) {
       setErr(e.message);
       setCode("");
@@ -86,13 +96,25 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
         setPushing(true);
         setNumber(r.number ?? null);
         timer.current = window.setInterval(async () => {
-          const s = await api(`/api/portal/login/push/${r.push_id}?ticket=${encodeURIComponent(step.ticket!)}`);
-          if (s.status === "approved") { window.clearInterval(timer.current); onDone(s.token); }
+          const s = await api(`/api/portal/login/push/${r.push_id}?ticket=${encodeURIComponent(step.ticket!)}&remember=${remember}`);
+          if (s.status === "approved") { window.clearInterval(timer.current); finish(s, username, onDone); }
           else if (s.status !== "pending") { window.clearInterval(timer.current); setPushing(false); setErr(s.status === "denied" ? "The request was denied on your device." : "The request expired. Try again."); }
         }, 1500);
       } else setNote(`We ${method === "voice" ? "are calling" : "sent a code to"} ${r.to}. Enter it below.`);
     } catch (e: any) {
       setErr(e.message);
+    }
+  }
+
+  async function passkey() {
+    setErr("");
+    try {
+      const b = await api("/api/portal/login/webauthn/begin", { body: { ticket: step.ticket } });
+      const credential = await usePasskey(b.options);
+      const r = await api("/api/portal/login/webauthn/finish", { body: { ticket: step.ticket, wa_ticket: b.wa_ticket, credential, remember } });
+      finish(r, username, onDone);
+    } catch (e: any) {
+      setErr(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : e.message);
     }
   }
 
@@ -116,6 +138,9 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
       <div><h1>Verify it's you</h1><p className="muted">Hi {step.display_name}. Use one of your sign-in methods.</p></div>
       <Err e={err} />
       {note && <div className="alert info">{note}</div>}
+      {methods.includes("webauthn") && webauthnSupported() && (
+        <button className="btn primary block lg" onClick={passkey}><Icon n="key" />Use a passkey or security key</button>
+      )}
       <form className="stack" onSubmit={verify}>
         <label className="field"><span>Security code</span><CodeInput value={code} onChange={setCode} /></label>
         <div className="hint">{codeable ? "From your authenticator app, hardware token or a backup code." : "Enter the code you received."}</div>
@@ -128,6 +153,9 @@ function MfaStep({ step, onDone, onBack }: { step: Step; onDone: (t: string) => 
           <span><b>{m === "push" ? "Send a push notification" : m === "sms" ? "Text me a code" : "Call me with a code"}</b><div className="small muted">{METHOD_LABEL[m]}</div></span>
         </button>
       ))}
+      {step.can_remember && (
+        <label className="check small"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Don't ask again on this device for {step.remember_days} days</label>
+      )}
       <button className="btn ghost block" onClick={onBack}>Back</button>
     </div>
   );

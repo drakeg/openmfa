@@ -106,8 +106,8 @@ def active_creds(user: m.User, policy: m.Policy, types: list[str] | None = None)
     return [c for c in user.credentials if c.status == "active" and c.type in allowed and c.type in policy.allowed_methods]
 
 
-def has_usable_credential(user: m.User, policy: m.Policy) -> bool:
-    return bool(active_creds(user, policy))
+def has_usable_credential(user: m.User, policy: m.Policy, radius: bool = False) -> bool:
+    return bool([c for c in active_creds(user, policy) if not radius or c.type in m.RADIUS_TYPES])
 
 
 def grace_allows(policy: m.Policy) -> bool:
