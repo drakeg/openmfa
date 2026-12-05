@@ -42,9 +42,9 @@ Verified
 - Chrome virtual authenticator: passkey enrollment and sign-in through the real UI
 - Upstream RADIUS against a separate RADIUS server: right/wrong password, wrong secret
 
-## Sprint 4 — Single sign-on + professional polish (planned)
+## Sprint 4 — Single sign-on + professional polish (in progress)
 Single sign-on
-- OIDC identity provider: authorization code + PKCE, discovery, JWKS, MFA at sign-in, per-app client registration in the admin console
+- ✅ OIDC identity provider: authorization code + PKCE, discovery, JWKS, MFA at sign-in, per-app client registration in the admin console
 - SAML 2.0 IdP: metadata, signed assertions, per-app SP config
 - Passkeys for staff consoles
 

@@ -514,6 +514,80 @@ def revoke_key(kid: int, request: Request, db: Session = Depends(get_db), s=Depe
     return {"ok": True}
 
 
+# ---------------- single sign-on apps (OIDC) ----------------
+
+class OidcClientIn(BaseModel):
+    name: str
+    redirect_uris: list[str]
+    public: bool = False
+    group_ids: list[int] = []
+    enabled: bool = True
+
+
+def _oidc_dict(c: m.OidcClient) -> dict:
+    return {"id": c.id, "name": c.name, "client_id": c.client_id, "public": c.public, "redirect_uris": c.redirect_uris,
+            "group_ids": c.group_ids, "enabled": c.enabled, "created_at": c.created_at, "last_used_at": c.last_used_at}
+
+
+def _check_uris(uris: list[str]) -> list[str]:
+    out = [u.strip() for u in uris if u.strip()]
+    if not out:
+        raise HTTPException(400, "Add at least one redirect URI")
+    for u in out:
+        if not (u.startswith("https://") or u.startswith("http://localhost") or u.startswith("http://127.0.0.1")) or "#" in u:
+            raise HTTPException(400, f"Redirect URI must use https (or http://localhost for testing) and have no #fragment: {u}")
+    return out
+
+
+@router.get("/sso/apps")
+def list_oidc(db: Session = Depends(get_db), s=Depends(reader)):
+    from ..services import oidc
+    return {"issuer": oidc.issuer(), "apps": [_oidc_dict(c) for c in db.scalars(select(m.OidcClient).order_by(m.OidcClient.name))]}
+
+
+@router.post("/sso/apps")
+def create_oidc(body: OidcClientIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    secret = "" if body.public else random_token(32)
+    c = m.OidcClient(name=body.name.strip() or "App", client_id="omfa-" + random_token(12).lower().replace("_", "").replace("-", "")[:16],
+                     secret_hash=lookup_hash(secret) if secret else "", public=body.public, redirect_uris=_check_uris(body.redirect_uris),
+                     group_ids=body.group_ids, enabled=body.enabled)
+    db.add(c)
+    _log(db, s, request, "sso_app_created", c.name)
+    db.commit()
+    return {**_oidc_dict(c), "client_secret": secret}
+
+
+@router.put("/sso/apps/{cid}")
+def update_oidc(cid: int, body: OidcClientIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    c = db.get(m.OidcClient, cid) or _404()
+    c.name, c.redirect_uris, c.group_ids, c.enabled = body.name.strip() or c.name, _check_uris(body.redirect_uris), body.group_ids, body.enabled
+    _log(db, s, request, "sso_app_updated", c.name)
+    db.commit()
+    return _oidc_dict(c)
+
+
+@router.post("/sso/apps/{cid}/secret")
+def rotate_oidc_secret(cid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    c = db.get(m.OidcClient, cid) or _404()
+    if c.public:
+        raise HTTPException(400, "Public apps use PKCE and have no secret")
+    secret = random_token(32)
+    c.secret_hash = lookup_hash(secret)
+    _log(db, s, request, "sso_app_secret_rotated", c.name)
+    db.commit()
+    return {"client_secret": secret}
+
+
+@router.delete("/sso/apps/{cid}")
+def delete_oidc(cid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    c = db.get(m.OidcClient, cid) or _404()
+    db.execute(m.OidcCode.__table__.delete().where(m.OidcCode.client_id == c.client_id))
+    db.delete(c)
+    _log(db, s, request, "sso_app_deleted", c.name)
+    db.commit()
+    return {"ok": True}
+
+
 # ---------------- settings ----------------
 
 @router.get("/portal-qr")

@@ -12,7 +12,7 @@ from . import __version__, migrate
 from . import models as m
 from .config import get_settings
 from .db import SessionLocal, get_db
-from .routers import admin, device, helpdesk, portal, radius, staff_auth
+from .routers import admin, device, helpdesk, oidc, portal, radius, staff_auth
 from .security import hash_password
 from .services import authflow, notify, scheduler, settings_store, syslog
 
@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="OpenMFA", version=__version__, lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
-for r in (radius.router, portal.router, device.router, staff_auth.router, helpdesk.router, admin.router):
+for r in (radius.router, portal.router, device.router, staff_auth.router, helpdesk.router, admin.router, oidc.router):
     app.include_router(r)
 
 

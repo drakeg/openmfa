@@ -27,6 +27,7 @@ def cleanup(db) -> dict:
         "otp_challenges": db.execute(delete(m.OtpChallenge).where(m.OtpChallenge.expires_at < now - timedelta(days=1))).rowcount,
         "temp_codes": db.execute(delete(m.TempCode).where(m.TempCode.expires_at < now - timedelta(days=30))).rowcount,
         "enrollment_tokens": db.execute(delete(m.EnrollmentToken).where(m.EnrollmentToken.expires_at < now - timedelta(days=7))).rowcount,
+        "oidc_codes": db.execute(delete(m.OidcCode).where(m.OidcCode.expires_at < now - timedelta(days=1))).rowcount,
     }
     return res
 

@@ -266,3 +266,33 @@ class AuditEvent(Base):
     source_ip: Mapped[str] = mapped_column(String(64), default="")
     client: Mapped[str] = mapped_column(String(100), default="")  # RADIUS client / app
     detail: Mapped[str] = mapped_column(String(1000), default="")
+
+
+class OidcClient(Base):
+    """An application that signs users in through OpenMFA (OpenID Connect relying party)."""
+    __tablename__ = "oidc_clients"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(150))
+    client_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    secret_hash: Mapped[str] = mapped_column(String(128), default="")  # empty for public (PKCE-only) clients
+    public: Mapped[bool] = mapped_column(Boolean, default=False)
+    redirect_uris: Mapped[list] = mapped_column(JSON, default=list)
+    group_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = every user may sign in
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class OidcCode(Base):
+    __tablename__ = "oidc_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    client_id: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    redirect_uri: Mapped[str] = mapped_column(String(1000))
+    scope: Mapped[str] = mapped_column(String(500), default="openid")
+    nonce: Mapped[str] = mapped_column(String(500), default="")
+    code_challenge: Mapped[str] = mapped_column(String(128), default="")
+    auth_time: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
