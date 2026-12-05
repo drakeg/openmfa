@@ -66,3 +66,16 @@ In the app, use:
 
 Every app sign-in asks for the password and MFA (a remembered device counts, per policy). Restrict an app to groups to control who can use it.
 `OPENMFA_PUBLIC_URL` must be the exact external URL, because it is the token issuer. The signing key is created on first use and stored encrypted.
+
+## Single sign-on (SAML 2.0)
+
+Admin console → **Apps (single sign-on)** → **Add SAML app**. Paste the app's SP metadata to fill in the entity ID and ACS URL, or type them. Then give the app:
+
+- IdP metadata URL: `OPENMFA_PUBLIC_URL/api/saml/metadata` (also the IdP entity ID / issuer)
+- Single sign-on URL: `OPENMFA_PUBLIC_URL/api/saml/sso` (HTTP-Redirect or HTTP-POST)
+- Signing certificate: download the metadata, or copy the certificate (PEM) from the admin page; a self-signed 10-year RSA-2048 certificate is created on first use
+
+Assertions are always signed (RSA-SHA256, exclusive C14N); the whole response is signed too unless you turn that off for an app.
+NameID is the user's email, username, or a persistent `omfa-<id>`. Attributes: `username`, `email`, `name`, `groups`.
+IdP-initiated sign-in: **Copy sign-in link** (`/api/saml/idp/<app id>`) for bookmarks or an app launcher. Passive requests (`IsPassive`) get a `NoPassive` response, because every sign-in asks for MFA.
+Not yet supported: encrypted assertions, signed AuthnRequests, single logout.

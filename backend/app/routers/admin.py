@@ -588,6 +588,89 @@ def delete_oidc(cid: int, request: Request, db: Session = Depends(get_db), s=Dep
     return {"ok": True}
 
 
+# ---------------- single sign-on apps (SAML) ----------------
+
+class SamlAppIn(BaseModel):
+    name: str
+    entity_id: str
+    acs_url: str
+    nameid_format: str = "email"
+    sign_response: bool = True
+    group_ids: list[int] = []
+    enabled: bool = True
+
+
+class SamlMetadataIn(BaseModel):
+    xml: str
+
+
+def _saml_dict(a: m.SamlApp) -> dict:
+    return {"id": a.id, "name": a.name, "entity_id": a.entity_id, "acs_url": a.acs_url, "nameid_format": a.nameid_format,
+            "sign_response": a.sign_response, "group_ids": a.group_ids, "enabled": a.enabled, "created_at": a.created_at,
+            "last_used_at": a.last_used_at}
+
+
+def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
+    acs, ent = body.acs_url.strip(), body.entity_id.strip()
+    if not ent:
+        raise HTTPException(400, "Enter the app's entity ID (also called Audience or SP identifier)")
+    if not (acs.startswith("https://") or acs.startswith("http://localhost") or acs.startswith("http://127.0.0.1")):
+        raise HTTPException(400, "ACS URL must use https (or http://localhost for testing)")
+    if body.nameid_format not in ("email", "username", "persistent"):
+        raise HTTPException(400, "NameID format must be email, username or persistent")
+    other = db.scalar(select(m.SamlApp).where(m.SamlApp.entity_id == ent, m.SamlApp.id != (a.id or 0)))
+    if other:
+        raise HTTPException(409, f"{other.name} already uses that entity ID")
+    a.name, a.entity_id, a.acs_url = body.name.strip() or a.name or "App", ent, acs
+    a.nameid_format, a.sign_response, a.group_ids, a.enabled = body.nameid_format, body.sign_response, body.group_ids, body.enabled
+
+
+@router.get("/saml/apps")
+def list_saml(db: Session = Depends(get_db), s=Depends(reader)):
+    from ..services import saml
+    idp = {"entity_id": saml.entity_id(), "sso_url": saml.sso_url(), "metadata_url": saml.entity_id(),
+           "certificate": saml.cert_b64(db), "fingerprint": saml.fingerprint(db)}
+    db.commit()
+    return {"idp": idp, "apps": [_saml_dict(a) for a in db.scalars(select(m.SamlApp).order_by(m.SamlApp.name))]}
+
+
+@router.post("/saml/parse-metadata")
+def parse_saml_metadata(body: SamlMetadataIn, s=Depends(admin)):
+    from ..services import saml
+    try:
+        return saml.parse_sp_metadata(body.xml)
+    except saml.SamlError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/saml/apps")
+def create_saml(body: SamlAppIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    a = m.SamlApp()
+    _saml_apply(db, a, body)
+    db.add(a)
+    _log(db, s, request, "sso_app_created", a.name)
+    db.commit()
+    return _saml_dict(a)
+
+
+@router.put("/saml/apps/{aid}")
+def update_saml(aid: int, body: SamlAppIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    a = db.get(m.SamlApp, aid) or _404()
+    _saml_apply(db, a, body)
+    _log(db, s, request, "sso_app_updated", a.name)
+    db.commit()
+    return _saml_dict(a)
+
+
+@router.delete("/saml/apps/{aid}")
+def delete_saml(aid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    a = db.get(m.SamlApp, aid) or _404()
+    db.delete(a)
+    _log(db, s, request, "sso_app_deleted", a.name)
+    db.commit()
+    return {"ok": True}
+
+
 # ---------------- settings ----------------
 
 @router.get("/portal-qr")

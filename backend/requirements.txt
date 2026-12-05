@@ -17,3 +17,4 @@ pywebpush>=2.0
 defusedxml>=0.7
 webauthn>=2.2
 pyrad>=2.4
+signxml>=4.0
