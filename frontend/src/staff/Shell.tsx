@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
-import { api, session } from "../api";
+import { ago, api, session } from "../api";
+import { createPasskey, usePasskey, webauthnSupported } from "../webauthn";
 import { CodeInput, Err, Field, Icon, Logo, Modal, useBrand, useToast } from "../ui";
 
 export type Staff = { id: number; username: string; display_name: string; role: string; must_change_password: boolean };
@@ -42,6 +43,16 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
     setErr("");
     try { setStep(await api("/api/staff/login", { body: { username: u, password: p } })); } catch (e: any) { setErr(e.message); }
   }
+  async function withPasskey() {
+    setErr("");
+    try {
+      const b = await api("/api/staff/login/webauthn/begin", { body: { ticket: step.ticket } });
+      const credential = await usePasskey(b.options);
+      const r = await api("/api/staff/login/webauthn/finish", { body: { ticket: step.ticket, wa_ticket: b.wa_ticket, credential } });
+      session.set("staff", r.token);
+      onDone(r.staff);
+    } catch (e: any) { setErr(e.name === "NotAllowedError" ? "Passkey sign-in was cancelled." : e.message); }
+  }
   async function second(e: FormEvent) {
     e.preventDefault();
     setErr("");
@@ -77,6 +88,7 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
               <Err e={err} />
               <CodeInput value={code} onChange={setCode} />
               <button className="btn primary block lg" disabled={code.length < 6}>Sign in</button>
+              {step.passkey && webauthnSupported() && <button type="button" className="btn block lg" onClick={withPasskey}><Icon n="key" size={17} /> Use a passkey instead</button>}
             </form>
           )}
         </div>
@@ -108,8 +120,54 @@ export function ChangePassword({ forced, onDone }: { forced?: boolean; onDone: (
   );
 }
 
+type Passkey = { id: string; name: string; created_at: string; last_used_at: string | null };
+
+/** Staff passkeys: a faster, phishing-resistant alternative to the authenticator code at console sign-in. */
+function StaffPasskeys({ onDone }: { onDone: () => void }) {
+  const [list, setList] = useState<Passkey[] | null>(null);
+  const [name, setName] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const load = () => api<Passkey[]>("/api/staff/passkeys", { realm: "staff" }).then(setList).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  async function add() {
+    setErr(""); setBusy(true);
+    try {
+      const b = await api("/api/staff/passkeys/begin", { realm: "staff", method: "POST" });
+      const credential = await createPasskey(b.options);
+      await api("/api/staff/passkeys/finish", { realm: "staff", body: { wa_ticket: b.wa_ticket, credential, name } });
+      setName(""); toast("Passkey added"); load();
+    } catch (e: any) { setErr(e.name === "NotAllowedError" ? "Passkey setup was cancelled." : e.message); }
+    setBusy(false);
+  }
+  async function remove(p: Passkey) {
+    try { await api(`/api/staff/passkeys/${p.id}`, { realm: "staff", method: "DELETE" }); toast("Passkey removed"); load(); } catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <Modal title="Your passkeys" onClose={onDone} footer={<button className="btn" onClick={onDone}>Done</button>}>
+      <div className="stack">
+        <p className="muted small">Sign in to the consoles with Touch ID, Face ID, Windows Hello or a security key instead of typing a code. Your authenticator app keeps working as a backup.</p>
+        <Err e={err} />
+        {list?.map((p) => (
+          <div key={p.id} className="row" style={{ justifyContent: "space-between" }}>
+            <div><b>{p.name}</b><div className="small muted">Added {ago(p.created_at)} · last used {ago(p.last_used_at)}</div></div>
+            <button className="btn sm danger" onClick={() => remove(p)}>Remove</button>
+          </div>
+        ))}
+        {list?.length === 0 && <div className="small muted">No passkeys yet.</div>}
+        <div className="row">
+          <input placeholder="Name, e.g. MacBook" value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1 }} />
+          <button className="btn primary" disabled={busy} onClick={add}>Add passkey</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function Shell({ staff, title, nav, children }: { staff: Staff; title: string; nav: NavItem[]; children: ReactNode }) {
   const [pw, setPw] = useState(false);
+  const [pk, setPk] = useState(false);
   let lastSection = "";
   return (
     <div className="shell">
@@ -130,12 +188,14 @@ export function Shell({ staff, title, nav, children }: { staff: Staff; title: st
           <div style={{ color: "#8ea0d6" }}>{staff.role}</div>
           <div className="row" style={{ marginTop: 8, gap: 6 }}>
             <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => setPw(true)}>Password</button>
+            {webauthnSupported() && <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => setPk(true)}>Passkeys</button>}
             <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => { session.clear("staff"); location.reload(); }}>Sign out</button>
           </div>
         </div>
       </aside>
       <main className="main">{children}</main>
       {pw && <ChangePassword onDone={() => setPw(false)} />}
+      {pk && <StaffPasskeys onDone={() => setPk(false)} />}
     </div>
   );
 }

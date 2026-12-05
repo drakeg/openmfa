@@ -15,10 +15,11 @@ from ..security import (
     encrypt,
     hash_password,
     make_session,
+    random_token,
     read_session,
     verify_password,
 )
-from ..services import audit, notify
+from ..services import audit, notify, settings_store, webauthn_svc
 from ..services.credentials import qr
 
 router = APIRouter(prefix="/api/staff", tags=["staff-auth"])
@@ -70,7 +71,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         secret = decrypt(s.totp_secret_enc)
         uri = pyotp.TOTP(secret).provisioning_uri(name=s.username, issuer_name=f"{get_settings().issuer} Admin")
         return {"enroll_required": True, "ticket": ticket, "secret": secret, "qr": qr(uri)}
-    return {"mfa_required": True, "ticket": ticket}
+    return {"mfa_required": True, "ticket": ticket, "passkey": bool(s.passkeys)}
 
 
 @router.post("/login/verify")
@@ -88,11 +89,47 @@ def verify(body: VerifyIn, request: Request, db: Session = Depends(get_db)):
         db.commit()
         raise HTTPException(401, "Invalid code")
     s.mfa_enrolled = True
+    return _signed_in(db, s, ip, "totp")
+
+
+def _signed_in(db: Session, s: m.StaffUser, ip: str, method: str) -> dict:
     s.failed_attempts = 0
     s.last_login_at = m.utcnow()
-    audit.record(db, "admin", "staff_login", actor_type="staff", actor=s.username, source_ip=ip, method="totp")
+    audit.record(db, "admin", "staff_login", actor_type="staff", actor=s.username, source_ip=ip, method=method)
     db.commit()
     return {"token": make_session(str(s.id), "staff", {"role": s.role}), "staff": staff_dict(s)}
+
+
+class TicketIn(BaseModel):
+    ticket: str
+    wa_ticket: str = ""
+    credential: dict | None = None
+
+
+def _ticket_staff(db: Session, ticket: str) -> m.StaffUser:
+    claims = read_session(ticket, "staff-mfa")
+    s = db.get(m.StaffUser, int(claims["sub"])) if claims else None
+    if not s or not s.active or not s.mfa_enrolled:
+        raise HTTPException(401, "Sign-in expired, start again")
+    return s
+
+
+@router.post("/login/webauthn/begin")
+def login_webauthn_begin(body: TicketIn, db: Session = Depends(get_db)):
+    return webauthn_svc.staff_authentication_options(_ticket_staff(db, body.ticket))
+
+
+@router.post("/login/webauthn/finish")
+def login_webauthn_finish(body: TicketIn, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    check_ip_rate(db, ip, ("staff_login",))
+    s = _ticket_staff(db, body.ticket)
+    if not webauthn_svc.staff_verify_authentication(s, body.wa_ticket, body.credential or {}):
+        s.failed_attempts += 1
+        audit.record(db, "admin", "staff_login", result="failure", actor_type="staff", actor=s.username, source_ip=ip, method="webauthn", detail="passkey verification failed")
+        db.commit()
+        raise HTTPException(401, "That passkey didn't work. Try again or use your authenticator code.")
+    return _signed_in(db, s, ip, "webauthn")
 
 
 @router.get("/me")
@@ -114,5 +151,50 @@ def change_password(body: PwIn, request: Request, s: m.StaffUser = Depends(staff
     s.password_hash = hash_password(body.new_password)
     s.must_change_password = False
     audit.record(db, "admin", "staff_password_changed", actor_type="staff", actor=s.username, source_ip=client_ip(request))
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------- staff passkeys ----------------
+
+def _pk_public(d: dict) -> dict:
+    return {k: d.get(k) for k in ("id", "name", "created_at", "last_used_at")}
+
+
+@router.get("/passkeys")
+def list_passkeys(s: m.StaffUser = Depends(staff_user())):
+    return [_pk_public(d) for d in s.passkeys or []]
+
+
+@router.post("/passkeys/begin")
+def passkey_begin(s: m.StaffUser = Depends(staff_user()), db: Session = Depends(get_db)):
+    if len(s.passkeys or []) >= 10:
+        raise HTTPException(400, "You can register up to 10 passkeys")
+    return webauthn_svc.staff_registration_options(s, settings_store.get(db, "branding")["org_name"])
+
+
+class PasskeyFinishIn(BaseModel):
+    wa_ticket: str
+    credential: dict
+    name: str = ""
+
+
+@router.post("/passkeys/finish")
+def passkey_finish(body: PasskeyFinishIn, request: Request, s: m.StaffUser = Depends(staff_user()), db: Session = Depends(get_db)):
+    data = webauthn_svc.staff_verify_registration(s, body.wa_ticket, body.credential)
+    rec = {"id": random_token(6), "name": body.name.strip()[:60] or "Passkey", "created_at": m.utcnow().isoformat(), "last_used_at": None, **data}
+    s.passkeys = [*(s.passkeys or []), rec]
+    audit.record(db, "admin", "staff_passkey_added", actor_type="staff", actor=s.username, source_ip=client_ip(request), detail=rec["name"])
+    db.commit()
+    return _pk_public(rec)
+
+
+@router.delete("/passkeys/{pid}")
+def passkey_delete(pid: str, request: Request, s: m.StaffUser = Depends(staff_user()), db: Session = Depends(get_db)):
+    rec = next((d for d in s.passkeys or [] if d["id"] == pid), None)
+    if not rec:
+        raise HTTPException(404, "Not found")
+    s.passkeys = [d for d in s.passkeys if d["id"] != pid]
+    audit.record(db, "admin", "staff_passkey_removed", actor_type="staff", actor=s.username, source_ip=client_ip(request), detail=rec["name"])
     db.commit()
     return {"ok": True}

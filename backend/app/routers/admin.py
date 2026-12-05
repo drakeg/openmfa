@@ -419,7 +419,7 @@ class StaffIn(BaseModel):
 
 def _staff_out(x: m.StaffUser) -> dict:
     return {"id": x.id, "username": x.username, "display_name": x.display_name, "email": x.email, "role": x.role, "active": x.active,
-            "mfa_enrolled": x.mfa_enrolled, "last_login_at": x.last_login_at, "created_at": x.created_at}
+            "mfa_enrolled": x.mfa_enrolled, "passkeys": len(x.passkeys or []), "last_login_at": x.last_login_at, "created_at": x.created_at}
 
 
 @router.get("/staff")
@@ -465,7 +465,7 @@ def update_staff(sid: int, body: StaffIn, request: Request, db: Session = Depend
 @router.post("/staff/{sid}/reset-mfa")
 def reset_staff_mfa(sid: int, request: Request, db: Session = Depends(get_db), s=Depends(super_admin)):
     x = db.get(m.StaffUser, sid) or _404()
-    x.mfa_enrolled, x.totp_secret_enc, x.totp_last_step = False, "", 0
+    x.mfa_enrolled, x.totp_secret_enc, x.totp_last_step, x.passkeys = False, "", 0, []
     _log(db, s, request, "staff_mfa_reset", x.username)
     db.commit()
     return _staff_out(x)

@@ -51,7 +51,7 @@ cp .env.example .env        # set the secrets: openssl rand -base64 36
 docker compose up -d --build
 ```
 
-* Admin console: `http://<host>:8080/admin` (sign in with `OPENMFA_ADMIN_USER` / `OPENMFA_ADMIN_PASSWORD`; you'll set up staff MFA and a new password)
+* Admin console: `http://<host>:8080/admin` (sign in with `OPENMFA_ADMIN_USER` / `OPENMFA_ADMIN_PASSWORD`; you'll set up staff MFA and a new password; afterwards you can add passkeys from **Passkeys** in the sidebar)
 * Help desk: `http://<host>:8080/helpdesk`
 * Self-service portal: `http://<host>:8080/`
 * Authenticator (push app): `http://<host>:8080/authenticator`
