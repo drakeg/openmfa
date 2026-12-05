@@ -46,7 +46,7 @@ Verified
 Single sign-on
 - ✅ OIDC identity provider: authorization code + PKCE, discovery, JWKS, MFA at sign-in, per-app client registration in the admin console
 - ✅ SAML 2.0 IdP: metadata, signed assertions/responses, HTTP-Redirect/POST + IdP-initiated, per-app SP config with metadata import
-- Passkeys for staff consoles
+- ✅ Passkeys for staff consoles (authenticator app stays as the backup; reset MFA clears passkeys)
 
 Design polish (all three interfaces: admin, help desk, user portal + Authenticator)
 - Logo upload in branding; dark mode

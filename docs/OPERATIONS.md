@@ -55,6 +55,10 @@ with SessionLocal() as db:
 EOF
 ```
 
+## Staff passkeys
+
+Staff still enroll an authenticator app at first sign-in. After that, **Passkeys** in the console sidebar adds Touch ID, Face ID, Windows Hello or a security key, and the sign-in page offers **Use a passkey instead**. A super-admin's **Reset MFA** on a staff account also removes its passkeys. Passkeys are bound to the host in `OPENMFA_PUBLIC_URL` (or `OPENMFA_WEBAUTHN_RP_ID`).
+
 ## Single sign-on (OpenID Connect)
 
 Admin console → **Apps (single sign-on)** → **Add app**. Enter the app's redirect URI and copy the client ID and secret (shown once).

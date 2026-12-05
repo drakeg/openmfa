@@ -469,7 +469,7 @@ function StaffAccounts() {
             <tr key={s.id}>
               <td><b>{s.display_name || s.username}</b><div className="small muted">{s.username} {s.email && `· ${s.email}`}</div></td>
               <td><Badge kind="info">{s.role}</Badge></td>
-              <td>{s.mfa_enrolled ? <Badge kind="ok">enrolled</Badge> : <Badge kind="warn">at next sign-in</Badge>}</td>
+              <td>{s.mfa_enrolled ? <Badge kind="ok">enrolled</Badge> : <Badge kind="warn">at next sign-in</Badge>}{s.passkeys > 0 && <> <Badge>{s.passkeys} passkey{s.passkeys > 1 ? "s" : ""}</Badge></>}</td>
               <td className="small muted">{ago(s.last_login_at)}</td>
               <td><Status s={s.active ? "active" : "disabled"} /></td>
               <td style={{ textAlign: "right" }}><Can role="superadmin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>

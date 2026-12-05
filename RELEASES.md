@@ -4,6 +4,7 @@
 - Single sign-on for web apps with OpenID Connect: discovery, JWKS, authorization code with PKCE, userinfo
 - MFA at every app sign-in; per-app access by group; admin console page to add apps and rotate secrets
 - Single sign-on with SAML 2.0: IdP metadata, signed assertions and responses, HTTP-Redirect/POST and IdP-initiated sign-in, SP metadata import, NameID email/username/persistent
+- Passkeys for staff consoles: add/remove from the sidebar, sign in with a passkey instead of the authenticator code; resetting staff MFA clears them
 
 ## Unreleased — Sprint 3
 - Passkeys and security keys (WebAuthn) in the self-service portal
