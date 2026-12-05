@@ -3,6 +3,7 @@ import { ago, api } from "../api";
 import { Can } from "../staff/ctx";
 import { PageHead } from "../staff/Shell";
 import { Badge, Err, Field, Modal, useLoad, useToast } from "../ui";
+import SamlApps from "./SamlApps";
 
 type App = { id: number; name: string; client_id: string; public: boolean; redirect_uris: string[]; group_ids: number[]; enabled: boolean; last_used_at: string | null };
 
@@ -28,7 +29,7 @@ export default function SsoApps() {
 
   return (
     <>
-      <PageHead title="Apps (single sign-on)" sub="Let users sign in to web apps with their OpenMFA account and MFA, using OpenID Connect."
+      <PageHead title="Apps (single sign-on)" sub="Let users sign in to web apps with their OpenMFA account and MFA, using OpenID Connect or SAML 2.0."
         actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", redirect_uris: [], group_ids: [], public: false, enabled: true })}>Add app</button></Can>} />
       <div className="card stack" style={{ marginBottom: 16 }}>
         <b>Settings to enter in the app</b>
@@ -65,6 +66,7 @@ export default function SsoApps() {
         </table>
         {list.data?.apps.length === 0 && <div className="empty">No apps yet. Add one to let users sign in to it with OpenMFA.</div>}
       </div>
+      <SamlApps />
       {edit && <AppModal app={edit} groups={groups.data || []} onClose={(r) => { setEdit(null); if (r?.client_secret) setSecret({ name: r.name, client_id: r.client_id, secret: r.client_secret }); if (r) list.reload(); }} />}
     </>
   );

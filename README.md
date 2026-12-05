@@ -34,6 +34,7 @@
 | Authenticator apps, SMS, voice, hardware tokens, backup and temporary codes | ✅ |
 | Self-service portal, help desk console, admin console | ✅ |
 | Single sign-on for web apps (OpenID Connect) | ✅ |
+| Single sign-on for web apps (SAML 2.0) | ✅ |
 | SAML 2.0 identity provider | 🔜 |
 | Passkeys / security keys (WebAuthn) in the portal | ✅ |
 | Password check against an existing RADIUS / NPS server | ✅ |

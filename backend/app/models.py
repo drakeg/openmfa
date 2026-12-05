@@ -296,3 +296,18 @@ class OidcCode(Base):
     auth_time: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class SamlApp(Base):
+    """An application that signs users in through OpenMFA (SAML 2.0 service provider)."""
+    __tablename__ = "saml_apps"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(150))
+    entity_id: Mapped[str] = mapped_column(String(500), unique=True, index=True)
+    acs_url: Mapped[str] = mapped_column(String(1000))
+    nameid_format: Mapped[str] = mapped_column(String(20), default="email")  # email | username | persistent
+    sign_response: Mapped[bool] = mapped_column(Boolean, default=True)  # sign the whole Response as well as the Assertion
+    group_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = every user may sign in
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
