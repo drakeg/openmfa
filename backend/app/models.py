@@ -215,6 +215,7 @@ class StaffUser(Base):
     totp_secret_enc: Mapped[str] = mapped_column(Text, default="")
     mfa_enrolled: Mapped[bool] = mapped_column(Boolean, default=False)
     totp_last_step: Mapped[int] = mapped_column(Integer, default=0)
+    passkeys: Mapped[list] = mapped_column(JSON, default=list)  # WebAuthn credentials: id, name, credential_id, public_key, sign_count…
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
