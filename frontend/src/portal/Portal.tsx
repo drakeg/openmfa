@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ago, api, fmtDate, METHOD_LABEL, session } from "../api";
-import { Badge, CodeInput, Err, Icon, Logo, METHOD_ICON, Modal, Status, useBrand, useLoad, useToast } from "../ui";
+import { Badge, CodeInput, Err, Icon, Logo, METHOD_ICON, Modal, Empty, SkeletonCard, Status, ThemeToggle, useBrand, useConfirm, useLoad, useToast } from "../ui";
 import AddMethod from "./AddMethod";
 import Login from "./Login";
 
@@ -31,6 +31,7 @@ export default function Portal({ inviteToken }: { inviteToken?: string }) {
 function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   const b = useBrand();
   const toast = useToast();
+  const confirm = useConfirm();
   const me = useLoad(() => api("/api/portal/me", { realm: "user" }));
   const act = useLoad(() => api<any[]>("/api/portal/activity", { realm: "user" }));
   const [adding, setAdding] = useState(false);
@@ -38,14 +39,16 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   const [renaming, setRenaming] = useState<any>(null);
   const [lost, setLost] = useState(false);
 
-  if (!me.data) return <div className="portal-wrap"><Err e={me.error} /></div>;
+  if (!me.data) return <div className="portal-wrap stack">{me.error ? <Err e={me.error} /> : <><SkeletonCard /><SkeletonCard lines={4} /></>}</div>;
   const { user, credentials, policy } = me.data;
   const real = credentials.filter((c: any) => c.status !== "pending");
   const reload = () => { me.reload(); act.reload(); };
 
   async function remove(c: any) {
     const last = real.filter((x: any) => x.status === "active" && x.type !== "backup_codes").length <= 1 && c.type !== "backup_codes";
-    if (!confirm(last ? "This is your only sign-in method. You won't be able to sign in to protected apps until you add another. Remove it?" : `Remove "${c.name}"?`)) return;
+    if (!(await confirm(last
+      ? { title: "Remove your only sign-in method?", body: "You won't be able to sign in to protected apps until you add another.", confirm: "Remove anyway", danger: true }
+      : { title: `Remove "${c.name}"?`, confirm: "Remove", danger: true }))) return;
     try { await api(`/api/portal/credentials/${c.id}`, { realm: "user", method: "DELETE" }); toast("Removed"); reload(); } catch (e: any) { toast(e.message, true); }
   }
 
@@ -54,7 +57,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
       <div className="portal-top">
         <div className="in">
           <div className="row"><Logo size={28} /><b>{b.product_name}</b><span className="faint">·</span><span className="muted">{b.org_name}</span></div>
-          <div className="row"><span className="muted small">{user.display_name}</span><button className="btn sm" onClick={onSignOut}><Icon n="logout" size={15} />Sign out</button></div>
+          <div className="row"><span className="muted small">{user.display_name}</span><ThemeToggle /><button className="btn sm" onClick={onSignOut}><Icon n="logout" size={15} />Sign out</button></div>
         </div>
       </div>
       <div className="portal-wrap stack">
@@ -71,7 +74,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         )}
 
         <div className="card flush">
-          {real.length === 0 ? <div className="empty">No sign-in methods yet.</div> : (
+          {real.length === 0 ? <Empty icon="key" title="No sign-in methods yet">Add one to protect your account.</Empty> : (
             <table className="t">
               <tbody>
                 {real.map((c: any) => (

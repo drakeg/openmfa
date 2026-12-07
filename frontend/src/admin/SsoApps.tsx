@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ago, api } from "../api";
 import { Can } from "../staff/ctx";
 import { PageHead } from "../staff/Shell";
-import { Badge, Err, Field, Modal, useLoad, useToast } from "../ui";
+import { Badge, Empty, Err, Field, Modal, SkeletonRows, useConfirm, useLoad, useToast } from "../ui";
 import SamlApps from "./SamlApps";
 
 type App = { id: number; name: string; client_id: string; public: boolean; redirect_uris: string[]; group_ids: number[]; enabled: boolean; last_used_at: string | null };
@@ -13,15 +13,16 @@ export default function SsoApps() {
   const [edit, setEdit] = useState<Partial<App> | null>(null);
   const [secret, setSecret] = useState<{ name: string; client_id: string; secret: string } | null>(null);
   const toast = useToast();
+  const confirm = useConfirm();
   const iss = list.data?.issuer || "";
   const gname = (id: number) => groups.data?.find((g) => g.id === id)?.name || `#${id}`;
 
   async function rotate(a: App) {
-    if (!confirm(`Create a new client secret for ${a.name}? The old one stops working immediately.`)) return;
+    if (!(await confirm({ title: `New client secret for ${a.name}?`, body: "The old secret stops working immediately.", confirm: "Create new secret", danger: true }))) return;
     try { const r = await api(`/api/admin/sso/apps/${a.id}/secret`, { realm: "staff", method: "POST" }); setSecret({ name: a.name, client_id: a.client_id, secret: r.client_secret }); } catch (e: any) { toast(e.message, true); }
   }
   async function remove(a: App) {
-    if (!confirm(`Delete ${a.name}? Users can no longer sign in to it with single sign-on.`)) return;
+    if (!(await confirm({ title: `Delete ${a.name}?`, body: "Users can no longer sign in to it with single sign-on.", confirm: "Delete app", danger: true }))) return;
     await api(`/api/admin/sso/apps/${a.id}`, { realm: "staff", method: "DELETE" });
     toast("App deleted");
     list.reload();
@@ -48,7 +49,7 @@ export default function SsoApps() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>App</th><th>Client ID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
-          <tbody>{list.data?.apps.map((a) => (
+          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
               <td><b>{a.name}</b> {!a.enabled && <Badge kind="bad">disabled</Badge>} {a.public && <Badge>public (PKCE)</Badge>}<div className="small faint">{a.redirect_uris.join(", ")}</div></td>
               <td className="mono small">{a.client_id}</td>
@@ -64,7 +65,7 @@ export default function SsoApps() {
             </tr>
           ))}</tbody>
         </table>
-        {list.data?.apps.length === 0 && <div className="empty">No apps yet. Add one to let users sign in to it with OpenMFA.</div>}
+        {list.data?.apps.length === 0 && <Empty icon="layers" title="No OpenID Connect apps">Add one to let users sign in to it with OpenMFA.</Empty>}
       </div>
       <SamlApps />
       {edit && <AppModal app={edit} groups={groups.data || []} onClose={(r) => { setEdit(null); if (r?.client_secret) setSecret({ name: r.name, client_id: r.client_id, secret: r.client_secret }); if (r) list.reload(); }} />}

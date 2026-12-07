@@ -1,4 +1,4 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, CSSProperties, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
 /* ---------- icons ---------- */
@@ -29,6 +29,9 @@ const P: Record<string, string> = {
   chart: "M3 3v18h18M7 15v3m4-7v7m4-10v10m4-5v5",
   download: "M12 3v12m0 0l-4-4m4 4l4-4M4 21h16",
   layers: "M12 2l10 5-10 5L2 7zm-10 10l10 5 10-5M2 17l10 5 10-5",
+  sun: "M12 17a5 5 0 100-10 5 5 0 000 10zm0-15v2m0 16v2M4.2 4.2l1.4 1.4m12.8 12.8l1.4 1.4M2 12h2m16 0h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z",
+  inbox: "M22 12h-6l-2 3h-4l-2-3H2m3.5-7h13l3.5 7v6a2 2 0 01-2 2H4a2 2 0 01-2-2v-6z",
   token: "M7 3h10a2 2 0 012 2v14a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2zm2 4h6v4H9z",
 };
 export function Icon({ n, size = 18 }: { n: string; size?: number }) {
@@ -60,20 +63,77 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export const useToast = () => useContext(ToastCtx);
 
 /* ---------- branding ---------- */
-export type Branding = { org_name: string; product_name: string; primary_color: string; support_email: string; support_phone: string; portal_message: string };
-const BrandCtx = createContext<Branding>({ org_name: "", product_name: "Secure Access", primary_color: "#1f4fd1", support_email: "", support_phone: "", portal_message: "" });
+export type Branding = { org_name: string; product_name: string; primary_color: string; support_email: string; support_phone: string; portal_message: string; logo_url: string };
+const DEFAULT_BRAND: Branding = { org_name: "", product_name: "Secure Access", primary_color: "#1f4fd1", support_email: "", support_phone: "", portal_message: "", logo_url: "" };
+const BrandCtx = createContext<{ b: Branding; reload: () => void }>({ b: DEFAULT_BRAND, reload: () => {} });
 export function BrandProvider({ children }: { children: ReactNode }) {
-  const [b, setB] = useState<Branding | null>(null);
-  useEffect(() => {
+  const [b, setB] = useState<Branding>(DEFAULT_BRAND);
+  const reload = useCallback(() => {
     api<Branding>("/api/public/branding").then((x) => {
-      setB(x);
+      setB({ ...DEFAULT_BRAND, ...x });
       document.documentElement.style.setProperty("--brand", x.primary_color || "#1f4fd1");
       document.title = x.product_name || "Secure Access";
-    }).catch(() => setB(null));
+    }).catch(() => setB(DEFAULT_BRAND));
   }, []);
-  return <BrandCtx.Provider value={b || { org_name: "", product_name: "Secure Access", primary_color: "#1f4fd1", support_email: "", support_phone: "", portal_message: "" }}>{children}</BrandCtx.Provider>;
+  useEffect(reload, [reload]);
+  return <BrandCtx.Provider value={{ b, reload }}>{children}</BrandCtx.Provider>;
 }
-export const useBrand = () => useContext(BrandCtx);
+export const useBrand = () => useContext(BrandCtx).b;
+export const useBrandReload = () => useContext(BrandCtx).reload;
+
+/* ---------- theme (light / dark / follow the system) ---------- */
+export type ThemePref = "system" | "light" | "dark";
+const THEME_KEY = "openmfa.theme";
+const readPref = (): ThemePref => { try { return (localStorage.getItem(THEME_KEY) as ThemePref) || "system"; } catch { return "system"; } };
+const ThemeCtx = createContext<{ pref: ThemePref; dark: boolean; setPref: (p: ThemePref) => void }>({ pref: "system", dark: false, setPref: () => {} });
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  const mq = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const [pref, setPrefState] = useState<ThemePref>(readPref);
+  const [sysDark, setSysDark] = useState(!!mq?.matches);
+  useEffect(() => {
+    if (!mq) return;
+    const f = (e: MediaQueryListEvent) => setSysDark(e.matches);
+    mq.addEventListener("change", f);
+    return () => mq.removeEventListener("change", f);
+  }, [mq]);
+  const dark = pref === "dark" || (pref === "system" && sysDark);
+  useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
+  const setPref = useCallback((p: ThemePref) => { setPrefState(p); try { localStorage.setItem(THEME_KEY, p); } catch { /* private mode */ } }, []);
+  return <ThemeCtx.Provider value={{ pref, dark, setPref }}>{children}</ThemeCtx.Provider>;
+}
+export const useTheme = () => useContext(ThemeCtx);
+export function ThemeToggle({ className = "btn ghost sm", style }: { className?: string; style?: CSSProperties }) {
+  const { dark, setPref } = useTheme();
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  return <button className={className + " theme-toggle"} style={style} onClick={() => setPref(dark ? "light" : "dark")} title={label} aria-label={label}><Icon n={dark ? "sun" : "moon"} size={16} /></button>;
+}
+
+/* ---------- confirm dialog (replaces window.confirm) ---------- */
+type ConfirmOpts = { title: string; body?: ReactNode; confirm?: string; danger?: boolean };
+type Pending = ConfirmOpts & { resolve: (ok: boolean) => void };
+const ConfirmCtx = createContext<(o: ConfirmOpts) => Promise<boolean>>(async () => false);
+export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [p, setP] = useState<Pending | null>(null);
+  const ask = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => setP({ ...o, resolve })), []);
+  const done = useCallback((ok: boolean) => { setP((cur) => { cur?.resolve(ok); return null; }); }, []);
+  const okRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (p) okRef.current?.focus(); }, [p]);
+  return (
+    <ConfirmCtx.Provider value={ask}>
+      {children}
+      {p && (
+        <Modal title={p.title} onClose={() => done(false)} footer={<>
+          <button className="btn" onClick={() => done(false)}>Cancel</button>
+          <button ref={okRef} className={"btn " + (p.danger ? "danger" : "primary")} onClick={() => done(true)}>{p.confirm || "Confirm"}</button>
+        </>}>
+          {p.body && <div className="muted">{p.body}</div>}
+        </Modal>
+      )}
+    </ConfirmCtx.Provider>
+  );
+}
+/** `if (!(await confirm({ title: "Delete?", danger: true }))) return;` */
+export const useConfirm = () => useContext(ConfirmCtx);
 
 /* ---------- building blocks ---------- */
 export function Modal({ title, children, onClose, footer, wide }: { title: ReactNode; children: ReactNode; onClose: () => void; footer?: ReactNode; wide?: boolean }) {
@@ -131,5 +191,28 @@ export function CodeInput({ value, onChange, length = 6, autoFocus = true }: { v
 }
 
 export function Logo({ size = 30 }: { size?: number }) {
+  const b = useBrand();
+  if (b.logo_url) return <img src={b.logo_url} height={size} alt={b.org_name} style={{ maxWidth: size * 4, objectFit: "contain", borderRadius: 6 }} />;
   return <img src="/icon.svg" width={size} height={size} alt="" style={{ borderRadius: 8 }} />;
+}
+
+/* ---------- loading & empty states ---------- */
+export function Skeleton({ w = "100%", h = 12 }: { w?: number | string; h?: number }) {
+  return <span className="skel" style={{ width: w, height: h }} aria-hidden />;
+}
+/** Placeholder table rows while a list loads. */
+export function SkeletonRows({ cols, rows = 5 }: { cols: number; rows?: number }) {
+  return <>{Array.from({ length: rows }, (_, i) => <tr key={i} aria-hidden>{Array.from({ length: cols }, (_, j) => <td key={j}><Skeleton w={j === 0 ? "70%" : `${40 + ((i * 7 + j * 13) % 40)}%`} /></td>)}</tr>)}</>;
+}
+export function SkeletonCard({ lines = 3 }: { lines?: number }) {
+  return <div className="card stack" aria-busy>{Array.from({ length: lines }, (_, i) => <Skeleton key={i} w={i === 0 ? "40%" : `${90 - i * 12}%`} h={i === 0 ? 16 : 12} />)}</div>;
+}
+export function Empty({ icon = "inbox", title, children, action }: { icon?: string; title: string; children?: ReactNode; action?: ReactNode }) {
+  return <div className="empty"><div className="ico"><Icon n={icon} size={22} /></div><h3>{title}</h3>{children && <p>{children}</p>}{action}</div>;
+}
+/** Table body that shows skeleton rows, an empty state or the rows. */
+export function TBody<T>({ rows, loading, cols, empty, children }: { rows: T[] | null | undefined; loading?: boolean; cols: number; empty: ReactNode; children: (r: T) => ReactNode }) {
+  if (!rows && loading !== false) return <tbody><SkeletonRows cols={cols} /></tbody>;
+  if (!rows || rows.length === 0) return <tbody><tr><td colSpan={cols} style={{ padding: 0 }}>{empty}</td></tr></tbody>;
+  return <tbody>{rows.map(children)}</tbody>;
 }

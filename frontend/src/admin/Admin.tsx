@@ -4,7 +4,7 @@ import { ago, api, download, fmtDate, METHOD_LABEL } from "../api";
 import { UserDetail, UserTable } from "../helpdesk/Helpdesk";
 import { Can, staffCtx } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
-import { Badge, Err, Field, Icon, Modal, Status, useLoad, useToast } from "../ui";
+import { Badge, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Status, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
 import { EditModal, FormFields, Spec } from "./Form";
 import SsoApps from "./SsoApps";
 
@@ -57,7 +57,7 @@ export default function Admin() {
 function Dashboard() {
   const d = useLoad(() => api("/api/admin/dashboard", { realm: "staff" }));
   if (d.error) return <Err e={d.error} />;
-  if (!d.data) return null;
+  if (!d.data) return d.error ? <Err e={d.error} /> : <div className="stack"><div className="grid g4">{[0, 1, 2, 3].map((i) => <SkeletonCard key={i} lines={2} />)}</div><SkeletonCard lines={6} /></div>;
   const x = d.data;
   const max = Math.max(1, ...x.daily.map((r: any) => r.success + r.failure));
   const mtotal = Object.values(x.methods as Record<string, number>).reduce((a, b) => a + b, 0) || 1;
@@ -146,7 +146,7 @@ function Users() {
         <div className="card-h"><div className="row" style={{ flex: 1 }}><Icon n="search" /><input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} style={{ border: "none", outline: "none", padding: 4 }} /></div>
           <div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><span className="small faint">Page {page + 1}</span><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
         <Err e={res.error} />
-        {res.data && <UserTable users={res.data.items} base="/admin" />}
+        {!res.error && <UserTable users={res.data?.items ?? null} base="/admin" />}
       </div>
       {adding && <EditModal title="Add user" path="/api/admin/users" specs={userSpecs} initial={{}} onClose={(s) => { setAdding(false); s && res.reload(); }} />}
       {importing && <ImportModal title="Import users" path="/api/admin/users/import" help={<>CSV with a header row: <code>username,email,display_name,phone,group</code>. Existing usernames are skipped. Users then enroll through the portal or an enrollment link.</>} onClose={() => { setImporting(false); res.reload(); }} />}
@@ -158,7 +158,9 @@ function AdminUser() {
   const { id } = useParams();
   const nav = useNavigate();
   const toast = useToast();
+  const confirm = useConfirm();
   const [edit, setEdit] = useState<any>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
   const [key, setKey] = useState(0);
   const refs = useRefs();
   const specs: Spec[] = [
@@ -179,10 +181,19 @@ function AdminUser() {
         <div className="card row wrap" style={{ marginTop: 16 }}>
           <b style={{ flex: 1 }}>Administration</b>
           <button className="btn" onClick={openEdit}>Edit profile, group & policy</button>
-          <button className="btn" onClick={async () => { const r = await api(`/api/helpdesk/users/${id}/backup-codes`, { realm: "staff", method: "POST" }); alert("Backup codes (share securely, shown once):\n\n" + r.codes.join("\n")); setKey(key + 1); }}>Generate backup codes</button>
-          <button className="btn danger" onClick={async () => { if (!confirm("Delete this user and all their credentials? Hardware tokens return to inventory.")) return; await api(`/api/admin/users/${id}`, { realm: "staff", method: "DELETE" }); toast("User deleted"); nav("/admin/users"); }}>Delete user</button>
+          <button className="btn" onClick={async () => { const r = await api(`/api/helpdesk/users/${id}/backup-codes`, { realm: "staff", method: "POST" }); setCodes(r.codes); setKey(key + 1); }}>Generate backup codes</button>
+          <button className="btn danger" onClick={async () => { if (!(await confirm({ title: "Delete this user?", body: "All their sign-in methods are removed. Hardware tokens return to inventory.", confirm: "Delete user", danger: true }))) return; await api(`/api/admin/users/${id}`, { realm: "staff", method: "DELETE" }); toast("User deleted"); nav("/admin/users"); }}>Delete user</button>
         </div>
       </Can>
+      {codes && (
+        <Modal title="Backup codes" onClose={() => setCodes(null)} footer={<>
+          <button className="btn" onClick={() => { navigator.clipboard?.writeText(codes.join("\n")); toast("Copied"); }}>Copy</button>
+          <button className="btn primary" onClick={() => setCodes(null)}>Done</button>
+        </>}>
+          <div className="alert warn" style={{ marginBottom: 12 }}>Shown once. Share them with the user securely; each code works one time.</div>
+          <div className="codes">{codes.map((c) => <span key={c}>{c}</span>)}</div>
+        </Modal>
+      )}
       {edit && <EditModal title="Edit user" path="/api/admin/users" specs={specs} initial={edit} onClose={(s) => { setEdit(null); s && setKey(key + 1); }} />}
     </>
   );
@@ -224,22 +235,23 @@ function ConfigList({ title, sub, path, specs, columns, blank, extraActions, edi
   const list = useLoad(() => api<any[]>(path, { realm: "staff" }));
   const [edit, setEdit] = useState<any>(null);
   const toast = useToast();
+  const confirm = useConfirm();
   return (
     <>
       <PageHead title={title} sub={sub} actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit(blank)}><Icon n="plus" size={16} />Add</button></Can>} />
       <div className="card flush">
         <Err e={list.error} />
-        {list.data?.length === 0 ? <div className="empty">Nothing here yet.</div> : (
+        {list.data?.length === 0 ? <Empty title={`No ${title.toLowerCase()} yet`}>Add one to get started.</Empty> : (
           <table className="t">
             <thead><tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}<th /></tr></thead>
             <tbody>
-              {list.data?.map((r) => (
+              {!list.data && <SkeletonRows cols={3} />}{list.data?.map((r) => (
                 <tr key={r.id}>
                   {columns.map((c) => <td key={c.label}>{c.render(r)}</td>)}
                   <td style={{ textAlign: "right" }}><Can role="admin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
                     {extraActions?.(r, list.reload)}
                     <button className="btn sm" onClick={() => setEdit(r)}>Edit</button>
-                    <button className="btn sm danger" onClick={async () => { if (!confirm(`Delete ${r.name}?`)) return; try { await api(`${path}/${r.id}`, { realm: "staff", method: "DELETE" }); list.reload(); } catch (e: any) { toast(e.message, true); } }}>Delete</button>
+                    <button className="btn sm danger" onClick={async () => { if (!(await confirm({ title: `Delete ${r.name}?`, confirm: "Delete", danger: true }))) return; try { await api(`${path}/${r.id}`, { realm: "staff", method: "DELETE" }); list.reload(); } catch (e: any) { toast(e.message, true); } }}>Delete</button>
                   </div></Can></td>
                 </tr>
               ))}
@@ -381,6 +393,7 @@ function Tokens() {
   const list = useLoad(() => api<any[]>(`/api/admin/tokens?state=${state}&q=${encodeURIComponent(q)}`, { realm: "staff" }), [state, q]);
   const [imp, setImp] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
   return (
     <>
       <PageHead title="Hardware tokens" sub="OATH HOTP/TOTP key fobs and cards. Import seed files from your vendor, then assign to users (help desk) or let users self-register by serial number."
@@ -390,16 +403,16 @@ function Tokens() {
           <div className="tabs" style={{ margin: 0, border: 0 }}>{["all", "unassigned", "assigned"].map((s) => <button key={s} className={state === s ? "on" : ""} onClick={() => setState(s)}>{s}</button>)}</div>
           <input placeholder="Serial…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220 }} />
         </div>
-        {list.data?.length === 0 ? <div className="empty">No tokens.</div> : (
+        {list.data?.length === 0 ? <Empty icon="token" title="No hardware tokens">Import a seed file or add tokens one at a time.</Empty> : (
           <table className="t">
             <thead><tr><th>Serial</th><th>Model</th><th>Type</th><th>Assigned to</th><th>Last used</th><th /></tr></thead>
-            <tbody>{list.data?.map((t) => (
+            <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((t) => (
               <tr key={t.id}>
                 <td className="mono">{t.serial}</td><td>{t.model || "—"}</td>
                 <td className="small">{t.period ? `TOTP ${t.period}s` : "HOTP"} · {t.digits} digits</td>
                 <td>{t.username ? <a href={`/admin/users/${t.user_id}`}>{t.username}</a> : <Badge kind="ok">in stock</Badge>}</td>
                 <td className="small muted">{ago(t.last_used_at)}</td>
-                <td style={{ textAlign: "right" }}>{!t.username && <Can role="admin"><button className="btn sm danger" onClick={async () => { if (confirm(`Delete ${t.serial}?`)) { await api(`/api/admin/tokens/${t.id}`, { realm: "staff", method: "DELETE" }); toast("Deleted"); list.reload(); } }}>Delete</button></Can>}</td>
+                <td style={{ textAlign: "right" }}>{!t.username && <Can role="admin"><button className="btn sm danger" onClick={async () => { if (await confirm({ title: `Delete token ${t.serial}?`, body: "It is removed from inventory.", confirm: "Delete", danger: true })) { await api(`/api/admin/tokens/${t.id}`, { realm: "staff", method: "DELETE" }); toast("Deleted"); list.reload(); } }}>Delete</button></Can>}</td>
               </tr>
             ))}</tbody>
           </table>
@@ -436,7 +449,7 @@ function Audit() {
         <div className="card-h"><span className="small muted">{res.data?.total ?? 0} events</span><div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
         <table className="t">
           <thead><tr><th>Time</th><th>Event</th><th>User</th><th>Actor</th><th>Source</th><th>Detail</th></tr></thead>
-          <tbody>{res.data?.items.map((e: any) => (
+          <tbody>{!res.data && <SkeletonRows cols={7} />}{res.data?.items.map((e: any) => (
             <tr key={e.id}>
               <td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDate(e.ts)}</td>
               <td><Status s={e.result} /> <b className="small">{e.action.replace(/_/g, " ")}</b>{e.method && <div className="small muted">{METHOD_LABEL[e.method] || e.method}</div>}</td>
@@ -457,6 +470,7 @@ function StaffAccounts() {
   const list = useLoad(() => api<any[]>("/api/admin/staff", { realm: "staff" }));
   const [edit, setEdit] = useState<any>(null);
   const toast = useToast();
+  const confirm = useConfirm();
   const roles = [{ value: "helpdesk", label: "Help desk" }, { value: "admin", label: "Administrator" }, { value: "superadmin", label: "Super administrator" }, { value: "auditor", label: "Auditor (read-only)" }];
   const call = async (path: string, method = "POST", msg = "Done") => { try { await api(path, { realm: "staff", method }); toast(msg); list.reload(); } catch (e: any) { toast(e.message, true); } };
   return (
@@ -465,7 +479,7 @@ function StaffAccounts() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>Name</th><th>Role</th><th>MFA</th><th>Last sign-in</th><th>Status</th><th /></tr></thead>
-          <tbody>{list.data?.map((s) => (
+          <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((s) => (
             <tr key={s.id}>
               <td><b>{s.display_name || s.username}</b><div className="small muted">{s.username} {s.email && `· ${s.email}`}</div></td>
               <td><Badge kind="info">{s.role}</Badge></td>
@@ -474,8 +488,8 @@ function StaffAccounts() {
               <td><Status s={s.active ? "active" : "disabled"} /></td>
               <td style={{ textAlign: "right" }}><Can role="superadmin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
                 <button className="btn sm" onClick={() => setEdit({ id: s.id, display_name: s.display_name, email: s.email, role: s.role, active: s.active })}>Edit</button>
-                <button className="btn sm" onClick={() => confirm("Reset MFA? They'll enroll again at next sign-in.") && call(`/api/admin/staff/${s.id}/reset-mfa`, "POST", "MFA reset")}>Reset MFA</button>
-                <button className="btn sm danger" onClick={() => confirm(`Delete ${s.username}?`) && call(`/api/admin/staff/${s.id}`, "DELETE", "Deleted")}>Delete</button>
+                <button className="btn sm" onClick={async () => (await confirm({ title: `Reset MFA for ${s.username}?`, body: "Their authenticator and passkeys are removed. They enroll again at next sign-in.", confirm: "Reset MFA", danger: true })) && call(`/api/admin/staff/${s.id}/reset-mfa`, "POST", "MFA reset")}>Reset MFA</button>
+                <button className="btn sm danger" onClick={async () => (await confirm({ title: `Delete ${s.username}?`, confirm: "Delete", danger: true })) && call(`/api/admin/staff/${s.id}`, "DELETE", "Deleted")}>Delete</button>
               </div></Can></td>
             </tr>
           ))}</tbody>
@@ -498,6 +512,7 @@ function ApiKeys() {
   const [name, setName] = useState("");
   const [created, setCreated] = useState("");
   const toast = useToast();
+  const confirm = useConfirm();
   return (
     <>
       <PageHead title="API keys" sub="Keys for additional FreeRADIUS servers and integrations. A key with the radius scope can call /api/radius/*." />
@@ -511,15 +526,15 @@ function ApiKeys() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Created</th><th>Last used</th><th /></tr></thead>
-          <tbody>{list.data?.map((k) => (
+          <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((k) => (
             <tr key={k.id}>
               <td><b>{k.name}</b> {k.revoked && <Badge kind="bad">revoked</Badge>}</td><td className="mono">{k.prefix}…</td><td>{k.scopes.join(", ")}</td>
               <td className="small">{fmtDate(k.created_at)}<div className="faint">{k.created_by}</div></td><td className="small muted">{ago(k.last_used_at)}</td>
-              <td style={{ textAlign: "right" }}>{!k.revoked && <Can role="superadmin"><button className="btn sm danger" onClick={async () => { if (confirm("Revoke this key?")) { await api(`/api/admin/api-keys/${k.id}/revoke`, { realm: "staff", method: "POST" }); list.reload(); } }}>Revoke</button></Can>}</td>
+              <td style={{ textAlign: "right" }}>{!k.revoked && <Can role="superadmin"><button className="btn sm danger" onClick={async () => { if (await confirm({ title: "Revoke this API key?", body: "Anything using it stops working immediately.", confirm: "Revoke", danger: true })) { await api(`/api/admin/api-keys/${k.id}/revoke`, { realm: "staff", method: "POST" }); list.reload(); } }}>Revoke</button></Can>}</td>
             </tr>
           ))}</tbody>
         </table>
-        {list.data?.length === 0 && <div className="empty">No API keys. The default FreeRADIUS container uses OPENMFA_RADIUS_API_KEY.</div>}
+        {list.data?.length === 0 && <Empty icon="api" title="No API keys">The default FreeRADIUS container uses <code>OPENMFA_RADIUS_API_KEY</code>. Create keys here for other integrations.</Empty>}
       </div>
     </>
   );
@@ -549,6 +564,37 @@ function PortalQr() {
 }
 
 /* ---------------- settings ---------------- */
+function LogoUpload() {
+  const brand = useBrand();
+  const reload = useBrandReload();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const f = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  async function upload(file: File) {
+    if (file.size > 256 * 1024) return toast("Logo must be 256 KB or smaller", true);
+    const fd = new FormData();
+    fd.append("file", file);
+    setBusy(true);
+    try { await api("/api/admin/settings/branding/logo", { realm: "staff", method: "POST", form: fd }); toast("Logo updated"); reload(); }
+    catch (e: any) { toast(e.message, true); }
+    finally { setBusy(false); if (f.current) f.current.value = ""; }
+  }
+  async function remove() {
+    if (!(await confirm({ title: "Remove the logo?", body: "Sign-in pages and consoles go back to the default mark.", confirm: "Remove", danger: true }))) return;
+    try { await api("/api/admin/settings/branding/logo", { realm: "staff", method: "DELETE" }); toast("Logo removed"); reload(); } catch (e: any) { toast(e.message, true); }
+  }
+  return (
+    <div className="card row wrap" style={{ marginBottom: 16 }}>
+      <div className="logo-preview">{brand.logo_url ? <img src={brand.logo_url} alt="Current logo" /> : <span className="faint small">No logo</span>}</div>
+      <div style={{ flex: 1, minWidth: 200 }}><b>Logo</b><div className="small muted">PNG, JPEG or WebP, up to 256 KB. Shown on sign-in pages, the user portal and the consoles. A wide logo about 40 px tall works best.</div></div>
+      <input ref={f} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+      <button className="btn" disabled={busy} onClick={() => f.current?.click()}>{brand.logo_url ? "Replace" : "Upload"}</button>
+      {brand.logo_url && <button className="btn danger" onClick={remove}>Remove</button>}
+    </div>
+  );
+}
+
 function Settings() {
   const s = useLoad(() => api("/api/admin/settings", { realm: "staff" }));
   const [tab, setTab] = useState("branding");
@@ -589,12 +635,13 @@ function Settings() {
       { key: "format", label: "Format", type: "select", options: [{ value: "rfc5424", label: "RFC 5424" }, { value: "rfc3164", label: "RFC 3164 (BSD)" }] },
     ],
   };
-  if (!s.data || !v) return <Err e={s.error} />;
+  if (!s.data || !v) return s.error ? <Err e={s.error} /> : <SkeletonCard lines={6} />;
   return (
     <>
       <PageHead title="Settings" />
       <div className="tabs">{[["branding", "Branding"], ["sms", "SMS & voice"], ["email", "Email"], ["enrollment", "Enrollment"], ["alerts", "Alerts"], ["syslog", "Syslog / SIEM"]].map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
       {tab === "enrollment" && <PortalQr />}
+      {tab === "branding" && <LogoUpload />}
       <div className="card stack">
         <FormFields specs={specs[tab]} value={v} onChange={setV} />
         <div className="row">

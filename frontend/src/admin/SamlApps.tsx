@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ago, api } from "../api";
 import { Can } from "../staff/ctx";
-import { Badge, Err, Field, Modal, useLoad, useToast } from "../ui";
+import { Badge, Empty, Err, Field, Modal, SkeletonRows, useConfirm, useLoad, useToast } from "../ui";
 
 type App = { id: number; name: string; entity_id: string; acs_url: string; nameid_format: string; sign_response: boolean; group_ids: number[]; enabled: boolean; last_used_at: string | null };
 type Idp = { entity_id: string; sso_url: string; metadata_url: string; certificate: string; fingerprint: string };
@@ -15,11 +15,12 @@ export default function SamlApps() {
   const [edit, setEdit] = useState<Partial<App> | null>(null);
   const [showCert, setShowCert] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
   const idp = list.data?.idp;
   const gname = (id: number) => groups.data?.find((g) => g.id === id)?.name || `#${id}`;
 
   async function remove(a: App) {
-    if (!confirm(`Delete ${a.name}? Users can no longer sign in to it with single sign-on.`)) return;
+    if (!(await confirm({ title: `Delete ${a.name}?`, body: "Users can no longer sign in to it with single sign-on.", confirm: "Delete app", danger: true }))) return;
     await api(`/api/admin/saml/apps/${a.id}`, { realm: "staff", method: "DELETE" });
     toast("App deleted");
     list.reload();
@@ -52,7 +53,7 @@ export default function SamlApps() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>App</th><th>NameID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
-          <tbody>{list.data?.apps.map((a) => (
+          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
               <td><b>{a.name}</b> {!a.enabled && <Badge kind="bad">disabled</Badge>}<div className="small faint mono">{a.entity_id}</div><div className="small faint">{a.acs_url}</div></td>
               <td className="small">{NAMEID[a.nameid_format] || a.nameid_format}</td>
@@ -68,7 +69,7 @@ export default function SamlApps() {
             </tr>
           ))}</tbody>
         </table>
-        {list.data?.apps.length === 0 && <div className="empty">No SAML apps yet.</div>}
+        {list.data?.apps.length === 0 && <Empty icon="layers" title="No SAML apps">Add one, or import its metadata, to enable SAML sign-in.</Empty>}
       </div>
       {edit && <SamlModal app={edit} groups={groups.data || []} onClose={(r) => { setEdit(null); if (r) list.reload(); }} />}
     </>

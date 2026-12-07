@@ -8,6 +8,10 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon.svg" />
     <title>Secure Access</title>
+    <script>
+      // Set the theme before first paint so dark mode doesn't flash white.
+      try { var t = localStorage.getItem("openmfa.theme"); document.documentElement.dataset.theme = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light"; } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

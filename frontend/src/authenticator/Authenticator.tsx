@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import { Err, Icon, Logo } from "../ui";
+import { Err, Icon, Logo, ThemeToggle, useConfirm } from "../ui";
 
 /* Device key: non-extractable ECDSA P-256 kept in IndexedDB. Server only ever sees the public key. */
 type Account = { credential_id: number; serial: string; username: string; display_name: string; org: string };
@@ -52,6 +52,7 @@ export default function Authenticator() {
   const [err, setErr] = useState("");
   const [done, setDone] = useState("");
   const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
   const [notif, setNotif] = useState<string>(() => (pushSupported() ? Notification.permission : "unsupported"));
 
   async function enableNotifications(list = accounts) {
@@ -132,7 +133,7 @@ export default function Authenticator() {
   }
 
   async function unpair(a: Stored) {
-    if (!confirm(`Remove ${a.username} from this device?`)) return;
+    if (!(await confirm({ title: `Remove ${a.username}?`, body: "This device stops receiving sign-in requests for this account.", confirm: "Remove", danger: true }))) return;
     const ts = Math.floor(Date.now() / 1000);
     await api("/api/device/unpair", { body: { credential_id: a.credential_id, ts, signature: await sign(a.key.privateKey, `unpair|${a.credential_id}|${ts}`) } }).catch(() => {});
     await drop(a.credential_id);
@@ -142,7 +143,7 @@ export default function Authenticator() {
   return (
     <div className="authn">
       <div style={{ maxWidth: 460, margin: "0 auto" }} className="stack">
-        <div className="row"><Logo /><div><b>Authenticator</b><div className="small" style={{ color: "#8ea0d6" }}>OpenMFA</div></div></div>
+        <div className="spread"><div className="row"><Logo /><div><b>Authenticator</b><div className="small" style={{ color: "#8ea0d6" }}>OpenMFA</div></div></div><ThemeToggle style={{ color: "#c7d2fe" }} /></div>
         <Err e={err} />
         {done && <div className="alert ok">{done}</div>}
 

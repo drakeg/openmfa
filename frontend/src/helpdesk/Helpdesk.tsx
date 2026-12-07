@@ -3,7 +3,7 @@ import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { ago, api, fmtDate, METHOD_LABEL } from "../api";
 import { Can, staffCtx } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
-import { Badge, CodeInput, Err, Field, Icon, METHOD_ICON, Modal, Status, useLoad, useToast } from "../ui";
+import { Badge, CodeInput, Empty, Err, Field, Icon, METHOD_ICON, Modal, SkeletonCard, SkeletonRows, Status, useConfirm, useLoad, useToast } from "../ui";
 
 const NAV: NavItem[] = [
   { to: "/helpdesk", label: "Find a user", icon: "search" },
@@ -29,9 +29,10 @@ export default function Helpdesk() {
   );
 }
 
-export function UserTable({ users, base }: { users: any[]; base: string }) {
+export function UserTable({ users, base }: { users: any[] | null; base: string }) {
   const nav = useNavigate();
-  if (!users.length) return <div className="empty">No users match.</div>;
+  if (!users) return <table className="t"><tbody><SkeletonRows cols={5} /></tbody></table>;
+  if (!users.length) return <Empty icon="search" title="No users match">Try a username, name, email or phone number.</Empty>;
   return (
     <table className="t">
       <thead><tr><th>User</th><th>Status</th><th>Methods</th><th>Last sign-in</th><th>Source</th></tr></thead>
@@ -64,7 +65,7 @@ function Search({ locked }: { locked?: boolean }) {
           <span className="small faint">{res.data?.length ?? 0} shown</span>
         </div>
         <Err e={res.error} />
-        {res.data && <UserTable users={res.data} base="/helpdesk" />}
+        {!res.error && <UserTable users={res.data ?? null} base="/helpdesk" />}
       </div>
     </>
   );
@@ -74,11 +75,12 @@ export function UserDetail({ base }: { base: string }) {
   const { id } = useParams();
   const d = useLoad(() => api(`/api/helpdesk/users/${id}`, { realm: "staff" }), [id]);
   const toast = useToast();
+  const confirm = useConfirm();
   const [modal, setModal] = useState<"" | "verify" | "temp" | "hardware" | "invite" | "backup">("");
   const [resync, setResync] = useState<any>(null);
   const [notes, setNotes] = useState<string | null>(null);
   if (d.error) return <Err e={d.error} />;
-  if (!d.data) return null;
+  if (!d.data) return d.error ? <Err e={d.error} /> : <div className="stack"><SkeletonCard lines={4} /><SkeletonCard lines={5} /></div>;
   const { user: u, credentials, events, temp_codes, policy } = d.data;
   const act = async (path: string, msg: string, method = "POST") => {
     try { await api(path, { realm: "staff", method }); toast(msg); d.reload(); } catch (e: any) { toast(e.message, true); }
@@ -101,7 +103,7 @@ export function UserDetail({ base }: { base: string }) {
           <button className="btn" onClick={() => setModal("temp")}>Temporary code</button>
           <button className="btn" onClick={() => setModal("invite")}>Enrollment link</button>
           <button className="btn" onClick={() => setModal("hardware")}>Assign token</button>
-          <button className="btn" onClick={() => confirm("Sign the user out of all remembered devices? They'll need MFA again in the portal.") && act(`/api/helpdesk/users/${u.id}/forget-devices`, "Remembered devices forgotten")}>Forget devices</button>
+          <button className="btn" onClick={async () => (await confirm({ title: "Forget remembered devices?", body: "The user needs MFA again on every device that was remembered.", confirm: "Forget devices" })) && act(`/api/helpdesk/users/${u.id}/forget-devices`, "Remembered devices forgotten")}>Forget devices</button>
         </Can>}
       />
       {u.locked && <div className="alert err" style={{ marginBottom: 16 }}>Locked after {u.failed_attempts} failed attempts{u.locked_until ? `, unlocks automatically ${fmtDate(u.locked_until)}` : " — stays locked until unlocked here"}.</div>}
@@ -111,7 +113,7 @@ export function UserDetail({ base }: { base: string }) {
         <div className="stack">
           <div className="card flush">
             <div className="card-h"><h2 style={{ margin: 0 }}>Sign-in methods</h2><span className="small faint">Allowed: {policy.allowed_methods.map((m: string) => METHOD_LABEL[m]).join(", ")}</span></div>
-            {credentials.length === 0 ? <div className="empty">None</div> : (
+            {credentials.length === 0 ? <Empty icon="key" title="No sign-in methods">Send an enrollment link or assign a hardware token.</Empty> : (
               <table className="t"><tbody>
                 {credentials.map((c: any) => (
                   <tr key={c.id}>
@@ -123,7 +125,7 @@ export function UserDetail({ base }: { base: string }) {
                       {c.status === "active"
                         ? <button className="btn sm" onClick={() => act(`/api/helpdesk/credentials/${c.id}/disable`, "Disabled")}>Disable</button>
                         : <button className="btn sm" onClick={() => act(`/api/helpdesk/credentials/${c.id}/enable`, "Enabled")}>Enable</button>}
-                      <button className="btn sm danger" onClick={() => confirm(`Remove ${c.name} (${c.serial})?${c.type === "hardware" ? " The token returns to inventory." : ""}`) && act(`/api/helpdesk/credentials/${c.id}`, "Removed", "DELETE")}>Remove</button>
+                      <button className="btn sm danger" onClick={async () => (await confirm({ title: `Remove ${c.name}?`, body: <>{c.serial && <code>{c.serial}</code>} {c.type === "hardware" ? "The token returns to inventory." : "The user can no longer sign in with it."}</>, confirm: "Remove", danger: true })) && act(`/api/helpdesk/credentials/${c.id}`, "Removed", "DELETE")}>Remove</button>
                     </div></Can></td>
                   </tr>
                 ))}
@@ -140,7 +142,7 @@ export function UserDetail({ base }: { base: string }) {
                   <td><b>{e.action.replace(/_/g, " ")}</b>{e.method && <span className="muted"> · {METHOD_LABEL[e.method] || e.method}</span>}<div className="small faint">{[e.client, e.source_ip, e.actor !== u.username && e.actor, e.detail].filter(Boolean).join(" · ")}</div></td>
                 </tr>
               ))}
-              {events.length === 0 && <tr><td className="empty">No activity</td></tr>}
+              {events.length === 0 && <tr><td colSpan={9} className="empty">No activity yet</td></tr>}
             </tbody></table>
           </div>
         </div>

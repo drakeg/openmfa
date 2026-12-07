@@ -7,12 +7,14 @@ import Helpdesk from "./helpdesk/Helpdesk";
 import Portal from "./portal/Portal";
 import Sso from "./portal/Sso";
 import "./styles.css";
-import { BrandProvider, ToastProvider } from "./ui";
+import { BrandProvider, ConfirmProvider, ThemeProvider, ToastProvider } from "./ui";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
+    <ThemeProvider>
     <BrandProvider>
       <ToastProvider>
+      <ConfirmProvider>
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<Portal />} />
@@ -24,7 +26,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
             <Route path="*" element={<Portal />} />
           </Routes>
         </BrowserRouter>
+      </ConfirmProvider>
       </ToastProvider>
     </BrandProvider>
+    </ThemeProvider>
   </React.StrictMode>,
 );
