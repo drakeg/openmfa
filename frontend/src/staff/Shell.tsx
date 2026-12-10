@@ -3,6 +3,7 @@ import { NavLink } from "react-router-dom";
 import { ago, api, session } from "../api";
 import { createPasskey, usePasskey, webauthnSupported } from "../webauthn";
 import { CodeInput, Err, Field, Icon, Logo, Modal, ThemeToggle, useBrand, useToast } from "../ui";
+import { EmergencyBanner, EmergencyProvider } from "./Emergency";
 
 export type Staff = { id: number; username: string; display_name: string; role: string; must_change_password: boolean };
 export type NavItem = { to: string; label: string; icon: string; minRole?: string; section?: string };
@@ -171,6 +172,7 @@ export function Shell({ staff, title, nav, children }: { staff: Staff; title: st
   const b = useBrand();
   let lastSection = "";
   return (
+    <EmergencyProvider>
     <div className="shell">
       <aside className="side">
         <div className="brandmark"><Logo size={28} /><div>{b.logo_url ? b.org_name || "OpenMFA" : "OpenMFA"}<small>{title}</small></div></div>
@@ -195,10 +197,11 @@ export function Shell({ staff, title, nav, children }: { staff: Staff; title: st
           </div>
         </div>
       </aside>
-      <main className="main">{children}</main>
+      <main className="main"><EmergencyBanner />{children}</main>
       {pw && <ChangePassword onDone={() => setPw(false)} />}
       {pk && <StaffPasskeys onDone={() => setPk(false)} />}
     </div>
+    </EmergencyProvider>
   );
 }
 

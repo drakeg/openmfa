@@ -3,6 +3,8 @@ import { Route, Routes, useNavigate, useParams, useSearchParams } from "react-ro
 import { ago, api, download, fmtDate, METHOD_LABEL } from "../api";
 import { UserDetail, UserTable } from "../helpdesk/Helpdesk";
 import { can } from "../staff/Shell";
+import { EmergencyButton } from "../staff/Emergency";
+import { Reports } from "../helpdesk/Reports";
 import { Can, staffCtx, useStaff } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
 import { Badge, BulkBar, CheckAll, CheckOne, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Sort, SortTh, sortRows, Status, useSelection, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
@@ -18,6 +20,7 @@ const NAV: NavItem[] = [
   { to: "/admin/policies", label: "Policies", icon: "policy", section: "Access" },
   { to: "/admin/radius", label: "RADIUS clients", icon: "server", section: "Access" },
   { to: "/admin/apps", label: "Apps (single sign-on)", icon: "key", section: "Access" },
+  { to: "/admin/reports", label: "Reports", icon: "chart", section: "Monitoring" },
   { to: "/admin/audit", label: "Audit log", icon: "log", section: "Monitoring" },
   { to: "/admin/staff", label: "Staff accounts", icon: "lock", section: "System", minRole: "admin" },
   { to: "/admin/api-keys", label: "API keys", icon: "api", section: "System", minRole: "admin" },
@@ -43,6 +46,7 @@ export default function Admin() {
               <Route path="radius" element={<RadiusClients />} />
               <Route path="apps" element={<SsoApps />} />
               <Route path="audit" element={<Audit />} />
+              <Route path="reports" element={<Reports base="/admin" />} />
               <Route path="staff" element={<StaffAccounts />} />
               <Route path="api-keys" element={<ApiKeys />} />
               <Route path="settings" element={<Settings />} />
@@ -64,7 +68,7 @@ function Dashboard() {
   const mtotal = Object.values(x.methods as Record<string, number>).reduce((a, b) => a + b, 0) || 1;
   return (
     <>
-      <PageHead title="Dashboard" sub="Authentication health across all RADIUS clients and portals." />
+      <PageHead title="Dashboard" sub="Authentication health across all RADIUS clients and portals." actions={<EmergencyButton />} />
       <div className="grid g4">
         <div className="card stat"><div className="lbl">Users</div><div className="num">{x.users}</div><div className="sub">{x.radius_clients} RADIUS clients</div></div>
         <div className="card stat"><div className="lbl">Enrolled</div><div className="num">{x.enrollment_rate}%</div><div className="meter" style={{ marginTop: 6 }}><div style={{ width: `${x.enrollment_rate}%` }} /></div><div className="sub">{x.enrolled_users} of {x.users} have a method</div></div>
@@ -159,6 +163,13 @@ function Users() {
       sel.clear(); res.reload();
     } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
   }
+  async function resetMfa() {
+    const n = sel.count;
+    if (!(await confirm({ title: `Reset MFA for ${n} user${n === 1 ? "" : "s"}?`, body: "All their sign-in methods are removed; the accounts stay. They enroll again at next sign-in. Hardware tokens return to inventory.", confirm: "Reset MFA", danger: true }))) return;
+    setBusy(true);
+    try { const r = await api("/api/helpdesk/users/reset-mfa", { realm: "staff", body: { ids: sel.ids } }); toast(`MFA reset for ${r.count} user${r.count === 1 ? "" : "s"}`); sel.clear(); res.reload(); }
+    catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  }
   const total = res.data?.total;
   return (
     <>
@@ -182,6 +193,7 @@ function Users() {
           <button className="btn sm" disabled={busy} onClick={() => bulk("disable", "Disabled")}>Disable</button>
           <button className="btn sm" disabled={busy} onClick={() => bulk("unlock", "Unlocked")}>Unlock</button>
           <button className="btn sm" disabled={busy} onClick={() => bulk("invite", "Invited")}>Send enrollment link</button>
+          <button className="btn sm" disabled={busy} onClick={resetMfa}>Reset MFA</button>
           <button className="btn sm danger" disabled={busy} onClick={() => bulk("delete", "Deleted")}>Delete</button>
         </BulkBar>}
         <Err e={res.error} />
@@ -503,6 +515,10 @@ function Audit() {
     <>
       <PageHead title="Audit log" sub="Every authentication, self-service change, help desk action and admin change." actions={<button className="btn" onClick={() => download(`/api/admin/audit/export.csv?${qs}`, "openmfa-audit.csv")}><Icon n="download" size={16} />Export CSV</button>} />
       <div className="card" style={{ marginBottom: 16 }}>
+        <div className="row wrap" style={{ gap: 6, marginBottom: 12 }}>
+          <span className="small muted">Quick filters:</span>
+          {AUDIT_PRESETS.map(([label, p]) => <button key={label} className="btn sm" onClick={() => { setF({ q: "", category: "", result: "", username: f.username, days: 30, ...p }); setPage(0); sel.clear(); }}>{label}</button>)}
+        </div>
         <div className="grid g4">
           <Field label="Search"><input value={f.q} onChange={(e) => { setF({ ...f, q: e.target.value }); setPage(0); }} placeholder="action, IP, client…" /></Field>
           <Field label="User"><input value={f.username} onChange={(e) => { setF({ ...f, username: e.target.value }); setPage(0); }} /></Field>
@@ -635,6 +651,12 @@ function PortalQr() {
     </div>
   );
 }
+
+const AUDIT_PRESETS: [string, Partial<{ q: string; category: string; result: string; days: number }>][] = [
+  ["Methods added", { q: "credential_added" }], ["Enrollment links", { q: "enrollment_invite_sent" }],
+  ["Temporary codes", { q: "temp_code" }], ["MFA resets", { q: "mfa_reset" }], ["Users deleted", { q: "user_deleted" }],
+  ["Emergency mode", { q: "emergency" }], ["Rejected sign-ins today", { category: "auth", result: "failure", days: 1 }],
+];
 
 /* ---------------- settings ---------------- */
 function LogoUpload() {

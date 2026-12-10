@@ -3,11 +3,14 @@ import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { ago, api, fmtDate, METHOD_LABEL } from "../api";
 import { Can, staffCtx } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
+import { EmergencyButton } from "../staff/Emergency";
+import { Reports } from "./Reports";
 import { Badge, CodeInput, Empty, Err, Field, Icon, METHOD_ICON, Modal, SkeletonCard, SkeletonRows, Sort, SortTh, Selection, CheckAll, CheckOne, sortRows, Status, useConfirm, useLoad, useToast } from "../ui";
 
 const NAV: NavItem[] = [
   { to: "/helpdesk", label: "Find a user", icon: "search" },
   { to: "/helpdesk/locked", label: "Locked users", icon: "lock" },
+  { to: "/helpdesk/reports", label: "Reports", icon: "chart" },
   { to: "/admin", label: "Admin console", icon: "gear", minRole: "admin" },
 ];
 
@@ -20,6 +23,7 @@ export default function Helpdesk() {
             <Routes>
               <Route index element={<Search />} />
               <Route path="locked" element={<Search locked />} />
+              <Route path="reports" element={<Reports base="/helpdesk" />} />
               <Route path="users/:id" element={<UserDetail base="/helpdesk" />} />
             </Routes>
           </Shell>
@@ -70,7 +74,7 @@ function Search({ locked }: { locked?: boolean }) {
   const res = useLoad(() => api<any[]>(`/api/helpdesk/users?q=${encodeURIComponent(qd)}${locked ? "&status=locked" : ""}`, { realm: "staff" }), [qd, locked]);
   return (
     <>
-      <PageHead title={locked ? "Locked users" : "Find a user"} sub={locked ? "Users locked out after too many failed attempts." : "Search by username, name, email or phone number."} />
+      <PageHead title={locked ? "Locked users" : "Find a user"} sub={locked ? "Users locked out after too many failed attempts." : "Search by username, name, email or phone number."} actions={<EmergencyButton />} />
       <div className="card flush">
         <div className="card-h">
           <div className="row" style={{ flex: 1, minWidth: 0 }}><Icon n="search" /><input autoFocus placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} className="search-input" /></div>
@@ -88,7 +92,8 @@ export function UserDetail({ base }: { base: string }) {
   const d = useLoad(() => api(`/api/helpdesk/users/${id}`, { realm: "staff" }), [id]);
   const toast = useToast();
   const confirm = useConfirm();
-  const [modal, setModal] = useState<"" | "verify" | "temp" | "hardware" | "invite" | "backup">("");
+  const [modal, setModal] = useState<"" | "verify" | "temp" | "hardware" | "invite" | "backup" | "assist">("");
+  const [today, setToday] = useState(false);
   const [resync, setResync] = useState<any>(null);
   const [allEvents, setAllEvents] = useState(false);
   const [notes, setNotes] = useState<string | null>(null);
@@ -109,12 +114,14 @@ export function UserDetail({ base }: { base: string }) {
           <Badge>{u.source}</Badge>
           <Badge kind="info">Policy: {policy.name}</Badge>
           {u.group && <Badge>Group: {u.group}</Badge>}
+          <span className="small muted">Last sign-in {ago(u.last_auth_at)}</span>
         </span>}
         actions={<Can role="helpdesk">
           <button className="btn primary" onClick={() => setModal("verify")}><Icon n="shield" size={16} />Verify identity</button>
           {u.locked && <button className="btn" onClick={() => act(`/api/helpdesk/users/${u.id}/unlock`, "User unlocked")}><Icon n="lock" size={16} />Unlock</button>}
           <button className="btn" onClick={() => setModal("temp")}>Temporary code</button>
           <button className="btn" onClick={() => setModal("invite")}>Enrollment link</button>
+          <button className="btn" onClick={() => setModal("assist")}>Set up authenticator</button>
           <button className="btn" onClick={() => setModal("hardware")}>Assign token</button>
           <button className="btn" onClick={async () => (await confirm({ title: "Forget remembered devices?", body: "The user needs MFA again on every device that was remembered.", confirm: "Forget devices" })) && act(`/api/helpdesk/users/${u.id}/forget-devices`, "Remembered devices forgotten")}>Forget devices</button>
         </Can>}
@@ -146,9 +153,9 @@ export function UserDetail({ base }: { base: string }) {
             )}
           </div>
           <div className="card">
-            <div className="spread"><h2>Activity</h2><Can role="admin"><a className="small" href={`/admin/audit?username=${encodeURIComponent(u.username)}`}>Full audit log →</a></Can></div>
+            <div className="spread"><h2>Activity</h2><div className="row"><label className="chk"><input type="checkbox" checked={today} onChange={(e) => setToday(e.target.checked)} />Today only</label><Can role="admin"><a className="small" href={`/admin/audit?username=${encodeURIComponent(u.username)}`}>Full audit log →</a></Can></div></div>
             <table className="t stack-sm"><tbody>
-              {(allEvents ? events : events.slice(0, 10)).map((e: any, i: number) => (
+              {(() => { const list = today ? events.filter((e: any) => new Date(e.ts + (e.ts.endsWith("Z") ? "" : "Z")).toDateString() === new Date().toDateString()) : events; return allEvents ? list : list.slice(0, 10); })().map((e: any, i: number) => (
                 <tr key={i}>
                   <td className="small muted" style={{ whiteSpace: "nowrap" }}>{fmtDate(e.ts)}</td>
                   <td><Status s={e.result} /></td>
@@ -187,6 +194,7 @@ export function UserDetail({ base }: { base: string }) {
 
       {modal === "verify" && <VerifyIdentity user={u} creds={credentials} onClose={() => { setModal(""); d.reload(); }} />}
       {modal === "temp" && <TempCode user={u} max={policy.temp_code_max_hours} onClose={() => { setModal(""); d.reload(); }} />}
+      {modal === "assist" && <AssistedSetup user={u} onClose={() => { setModal(""); d.reload(); }} />}
       {modal === "invite" && <Invite user={u} onClose={() => { setModal(""); d.reload(); }} />}
       {modal === "hardware" && <AssignToken user={u} onClose={() => { setModal(""); d.reload(); }} />}
       {resync && <Resync cred={resync} onClose={() => { setResync(null); d.reload(); }} />}
@@ -245,16 +253,18 @@ function TempCode({ user, max, onClose }: { user: any; max: number; onClose: () 
   const [hours, setHours] = useState(Math.min(8, max));
   const [uses, setUses] = useState(1);
   const [reason, setReason] = useState("");
+  const [emailUser, setEmailUser] = useState(false);
   const [code, setCode] = useState("");
+  const [emailed, setEmailed] = useState(false);
   const [err, setErr] = useState("");
   async function go() {
-    try { setCode((await api(`/api/helpdesk/users/${user.id}/temp-code`, { realm: "staff", body: { hours, uses, reason } })).code); } catch (e: any) { setErr(e.message); }
+    try { const r = await api(`/api/helpdesk/users/${user.id}/temp-code`, { realm: "staff", body: { hours, uses, reason, email_user: emailUser } }); setCode(r.code); setEmailed(r.emailed); } catch (e: any) { setErr(e.message); }
   }
   return (
     <Modal title="Issue a temporary security code" onClose={onClose} footer={code ? <button className="btn primary" onClick={onClose}>Done</button> : <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={go} disabled={!reason}>Issue code</button></>}>
       {code ? (
         <div className="stack" style={{ textAlign: "center" }}>
-          <p>Read this code to the user. It works in place of their usual security code.</p>
+          <p>{emailed ? `Emailed to ${user.email}. You can also read it to the user.` : "Read this code to the user."} It works in place of their usual security code.</p>
           <div className="mono" style={{ fontSize: 34, letterSpacing: ".2em", fontWeight: 700 }}>{code.slice(0, 4)} {code.slice(4)}</div>
           <p className="small muted">Valid for {hours} hour(s), {uses} use(s). It won't be shown again.</p>
         </div>
@@ -266,8 +276,53 @@ function TempCode({ user, max, onClose }: { user: any; max: number; onClose: () 
             <Field label="Number of uses"><input type="number" min={1} max={100} value={uses} onChange={(e) => setUses(+e.target.value)} /></Field>
           </div>
           <Field label="Reason (required, recorded in the audit log)"><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Forgot phone at home, ticket #1234" /></Field>
+          {user.email && <label className="chk" style={{ alignSelf: "flex-start" }}><input type="checkbox" checked={emailUser} onChange={(e) => setEmailUser(e.target.checked)} />Also email it to {user.email}</label>}
         </div>
       )}
+    </Modal>
+  );
+}
+
+/** Help-desk-assisted authenticator setup: for desktop authenticators or users who can't enroll themselves. */
+function AssistedSetup({ user, onClose }: { user: any; onClose: () => void }) {
+  const [replace, setReplace] = useState(false);
+  const [name, setName] = useState("Authenticator");
+  const [res, setRes] = useState<any>(null);
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  const toast = useToast();
+  async function start() {
+    try { setErr(""); setRes(await api(`/api/helpdesk/users/${user.id}/assisted-totp`, { realm: "staff", body: { name } })); } catch (e: any) { setErr(e.message); }
+  }
+  async function confirm() {
+    try {
+      const r = await api(`/api/helpdesk/users/${user.id}/assisted-totp/confirm`, { realm: "staff", body: { credential_id: res.credential.id, code, replace } });
+      toast(r.replaced.length ? `Authenticator set up; replaced ${r.replaced.length}` : "Authenticator set up"); onClose();
+    } catch (e: any) { setErr(e.message); }
+  }
+  return (
+    <Modal title="Set up an authenticator" onClose={onClose} footer={res
+      ? <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={code.length < 6} onClick={confirm}>Verify and activate</button></>
+      : <><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" onClick={start}>Generate secret</button></>}>
+      <div className="stack">
+        <Err e={err} />
+        {!res ? <>
+          <p className="muted">For desktop authenticator apps, browser extensions, or a user who can't finish self-service enrollment. You generate the secret here, the user adds it, then reads back a code by phone or in person.</p>
+          <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <div className="field"><span>What should happen to their current authenticator?</span>
+            <div className="row wrap" style={{ gap: 6 }}>
+              <label className="chk"><input type="radio" checked={!replace} onChange={() => setReplace(false)} />Keep it (add as another device)</label>
+              <label className="chk"><input type="radio" checked={replace} onChange={() => setReplace(true)} />Replace it</label>
+            </div>
+            {replace && <div className="hint">Their other authenticator apps and push devices are removed once this one is verified. Old codes stop working.</div>}
+          </div>
+        </> : <>
+          <div className="alert warn">Share this only with the verified user. It isn't shown again.</div>
+          <div style={{ textAlign: "center" }}><img className="qr" src={res.qr} alt="Authenticator QR code" /></div>
+          <Field label="Or enter this key manually"><div className="secret mono">{res.secret.match(/.{1,4}/g).join(" ")}</div></Field>
+          <Field label="Code from the user's app"><CodeInput value={code} onChange={setCode} /></Field>
+        </>}
+      </div>
     </Modal>
   );
 }

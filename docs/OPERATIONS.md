@@ -45,6 +45,14 @@ docker compose exec db pg_dump -U openmfa openmfa | gzip > openmfa-$(date +%F).s
 * `GET /api/health` returns 200 when the API and database are up.
 * Logs go to stdout; audit events are also logged under `openmfa.audit`.
 
+## Emergency mode (outages)
+When the second factor is broken for everyone (phone network or SMS outage, a time server failure), an admin can turn on **Emergency mode** from the admin Dashboard or the help desk search page.
+
+- RADIUS sign-ins in scope are accepted with the password alone. The password/directory check still runs; disabled and locked users are still refused. Policies with no first factor (OTP-only) are never bypassed.
+- A reason is required, and it always turns itself off (15 minutes to 12 hours). It can be limited to some RADIUS clients and/or groups.
+- Every console shows a red banner while it's on. Admins get the "Emergency mode" alert (Settings → Alerts). Every sign-in it lets through is in the audit log with method `emergency`.
+- Portal, single sign-on and staff console sign-ins are not affected.
+
 ## Lost admin access
 ```bash
 docker compose exec openmfa python - <<'EOF'
