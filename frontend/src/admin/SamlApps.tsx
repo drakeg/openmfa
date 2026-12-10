@@ -53,7 +53,7 @@ export default function SamlApps() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>App</th><th>NameID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
-          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.apps.map((a) => (
+          <tbody>{!list.data && <SkeletonRows cols={5} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
               <td><b>{a.name}</b> {!a.enabled && <Badge kind="bad">disabled</Badge>}<div className="small faint mono">{a.entity_id}</div><div className="small faint">{a.acs_url}</div></td>
               <td className="small">{NAMEID[a.nameid_format] || a.nameid_format}</td>

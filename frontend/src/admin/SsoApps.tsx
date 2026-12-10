@@ -49,7 +49,7 @@ export default function SsoApps() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>App</th><th>Client ID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
-          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.apps.map((a) => (
+          <tbody>{!list.data && <SkeletonRows cols={5} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
               <td><b>{a.name}</b> {!a.enabled && <Badge kind="bad">disabled</Badge>} {a.public && <Badge>public (PKCE)</Badge>}<div className="small faint">{a.redirect_uris.join(", ")}</div></td>
               <td className="mono small">{a.client_id}</td>

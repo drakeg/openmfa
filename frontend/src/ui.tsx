@@ -137,13 +137,19 @@ export const useConfirm = () => useContext(ConfirmCtx);
 
 /* ---------- building blocks ---------- */
 export function Modal({ title, children, onClose, footer, wide }: { title: ReactNode; children: ReactNode; onClose: () => void; footer?: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Only the top-most open modal reacts to Escape, so a confirm dialog over a form doesn't close both.
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const all = document.querySelectorAll(".backdrop");
+      if (all[all.length - 1] === ref.current) onClose();
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div ref={ref} className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={"modal" + (wide ? " wide" : "")} role="dialog" aria-modal>
         <div className="modal-h spread"><h2>{title}</h2><button className="btn ghost sm" onClick={onClose} aria-label="Close"><Icon n="x" /></button></div>
         <div className="modal-b">{children}</div>
@@ -215,4 +221,52 @@ export function TBody<T>({ rows, loading, cols, empty, children }: { rows: T[] |
   if (!rows && loading !== false) return <tbody><SkeletonRows cols={cols} /></tbody>;
   if (!rows || rows.length === 0) return <tbody><tr><td colSpan={cols} style={{ padding: 0 }}>{empty}</td></tr></tbody>;
   return <tbody>{rows.map(children)}</tbody>;
+}
+
+
+/* ---------- tables: sorting, selection, bulk actions ---------- */
+export type Sort = { k: string; dir: "asc" | "desc" };
+/** Sortable column header. Click toggles asc/desc; first click on a date column sorts newest first. */
+export function SortTh({ label, k, sort, onSort, desc, className, style }: { label: string; k: string; sort: Sort; onSort: (s: Sort) => void; desc?: boolean; className?: string; style?: CSSProperties }) {
+  const on = sort.k === k;
+  const next: Sort = on ? { k, dir: sort.dir === "asc" ? "desc" : "asc" } : { k, dir: desc ? "desc" : "asc" };
+  return (
+    <th className={className} style={style} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+      <button className="th-sort" onClick={() => onSort(next)}>{label}<span className={"arr" + (on ? " on" : "")}>{on && sort.dir === "desc" ? "▼" : "▲"}</span></button>
+    </th>
+  );
+}
+/** Client-side sort for lists the server returns whole. */
+export function sortRows<T>(rows: T[] | null | undefined, sort: Sort, get: Record<string, (r: T) => unknown>): T[] | null {
+  if (!rows) return null;
+  const g = get[sort.k];
+  if (!g) return rows;
+  const m = sort.dir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = g(a), y = g(b);
+    if (x == null || x === "") return y == null || y === "" ? 0 : 1;   // blanks last either way
+    if (y == null || y === "") return -1;
+    return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" })) * m;
+  });
+}
+export function useSelection() {
+  const [sel, setSel] = useState<Set<number>>(new Set());
+  const toggle = useCallback((id: number) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }), []);
+  const setAll = useCallback((ids: number[], on: boolean) => setSel((s) => { const n = new Set(s); ids.forEach((i) => (on ? n.add(i) : n.delete(i))); return n; }), []);
+  const clear = useCallback(() => setSel(new Set()), []);
+  return { sel, toggle, setAll, clear, count: sel.size, ids: [...sel] };
+}
+export type Selection = ReturnType<typeof useSelection>;
+export function CheckAll({ s, ids }: { s: Selection; ids: number[] }) {
+  const n = ids.filter((i) => s.sel.has(i)).length;
+  return <th className="t-check"><input type="checkbox" aria-label="Select all" checked={ids.length > 0 && n === ids.length}
+    ref={(el) => { if (el) el.indeterminate = n > 0 && n < ids.length; }} onChange={(e) => s.setAll(ids, e.target.checked)} /></th>;
+}
+export function CheckOne({ s, id, label }: { s: Selection; id: number; label: string }) {
+  return <td className="t-check" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${label}`} checked={s.sel.has(id)} onChange={() => s.toggle(id)} /></td>;
+}
+/** Bar that appears above a table while rows are selected. */
+export function BulkBar({ s, noun, children }: { s: Selection; noun: string; children: ReactNode }) {
+  if (!s.count) return null;
+  return <div className="bulkbar" role="toolbar" aria-label="Bulk actions"><b>{s.count} {noun}{s.count === 1 ? "" : "s"} selected</b><div className="row wrap" style={{ gap: 6 }}>{children}</div><button className="btn sm ghost" onClick={s.clear}>Clear</button></div>;
 }
