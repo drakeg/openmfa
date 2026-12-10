@@ -30,7 +30,10 @@ def discovery():
         "userinfo_endpoint": f"{iss}/api/oidc/userinfo",
         "jwks_uri": f"{iss}/api/oidc/jwks",
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "end_session_endpoint": f"{iss}/api/oidc/logout",
+        "revocation_endpoint": f"{iss}/api/oidc/revoke",
+        "revocation_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
         "scopes_supported": svc.SCOPES,
@@ -73,7 +76,7 @@ def authorize(client_id: str = "", redirect_uri: str = "", response_type: str = 
         return _back(redirect_uri, error="invalid_request", error_description="PKCE required", state=state)
     if prompt == "none":
         return _back(redirect_uri, error="login_required", state=state)
-    scope = " ".join(s for s in scope.split() if s in svc.SCOPES)
+    scope = " ".join(s for s in scope.split() if s in svc.SCOPES and (s != "offline_access" or c.allow_refresh))
     req = make_session(client_id, "oidc-req", {"r": redirect_uri, "s": scope, "st": state, "n": nonce, "cc": code_challenge}, minutes=15)
     return RedirectResponse("/sso?" + urlencode({"req": req}), 302)
 
@@ -96,6 +99,8 @@ def request_info(req: str, db: Session = Depends(get_db)):
 
 class CompleteIn(BaseModel):
     req: str
+    consent: bool = False
+    deny: bool = False
 
 
 @router.post("/api/oidc/authorize/complete")
@@ -120,6 +125,17 @@ def complete(body: CompleteIn, request: Request, authorization: str = Header(def
                      source_ip=ip, client=c.name, detail="not in an allowed group")
         db.commit()
         raise HTTPException(403, f"You don't have access to {c.name}. Contact the help desk if you need it.")
+    if body.deny:
+        audit.record(db, "auth", "sso_consent_denied", result="failure", actor_type="user", actor=user.username, username=user.username,
+                     source_ip=ip, client=c.name)
+        db.commit()
+        return {"redirect": _back(claims["r"], error="access_denied", state=claims["st"]).headers["location"]}
+    if c.require_consent and not svc.has_consent(db, user.id, c.client_id, claims["s"]):
+        if not body.consent:
+            return {"consent": {"app": c.name, "scopes": [svc.SCOPE_TEXT[s] for s in claims["s"].split() if s in svc.SCOPE_TEXT]}}
+        svc.grant_consent(db, user.id, c.client_id, claims["s"])
+        audit.record(db, "auth", "sso_consent_granted", actor_type="user", actor=user.username, username=user.username, source_ip=ip,
+                     client=c.name, detail=claims["s"])
     code = random_token(32)
     db.add(m.OidcCode(code_hash=lookup_hash(code), client_id=c.client_id, user_id=user.id, redirect_uri=claims["r"], scope=claims["s"],
                       nonce=claims["n"], code_challenge=claims["cc"], auth_time=int(sess["iat"]),
@@ -135,21 +151,63 @@ def _err(error: str, desc: str = "", status: int = 400) -> JSONResponse:
     return JSONResponse({"error": error, "error_description": desc}, status, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/api/oidc/token")
-def token(request: Request, grant_type: str = Form(""), code: str = Form(""), redirect_uri: str = Form(""),
-          client_id: str = Form(""), client_secret: str = Form(""), code_verifier: str = Form(""),
-          authorization: str = Header(default=""), db: Session = Depends(get_db)):
+def _auth_client(db: Session, request: Request, authorization: str, client_id: str, client_secret: str) -> m.OidcClient | None:
     if authorization.lower().startswith("basic "):
         try:
             cid, _, sec = base64.b64decode(authorization[6:]).decode().partition(":")
             client_id, client_secret = unquote(cid), unquote(sec)
         except (ValueError, UnicodeDecodeError):
-            return _err("invalid_client", status=401)
+            client_id, client_secret = "", ""
     c = _client(db, client_id)
     if not c or (not c.public and not (client_secret and ct_equal(lookup_hash(client_secret), c.secret_hash))):
-        audit.record(db, "auth", "sso_token", result="failure", actor_type="api", actor=client_id, source_ip=client_ip(request), detail="client authentication failed")
+        audit.record(db, "auth", "sso_token", result="failure", actor_type="api", actor=client_id[:100], source_ip=client_ip(request),
+                     detail="client authentication failed")
         db.commit()
+        return None
+    return c
+
+
+_NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+
+def _refresh(db: Session, c: m.OidcClient, refresh_token: str, scope: str) -> JSONResponse:
+    row = db.scalar(select(m.OidcRefreshToken).where(m.OidcRefreshToken.token_hash == lookup_hash(refresh_token)))
+    if not row or row.client_id != c.client_id or row.revoked or row.expires_at < m.utcnow() or not c.allow_refresh:
+        return _err("invalid_grant")
+    user = db.get(m.User, row.user_id)
+    if row.rotated:  # a rotated token came back: assume theft, end the whole session
+        svc.revoke_family(db, row.family)
+        audit.record(db, "auth", "sso_refresh_reuse", result="failure", actor_type="api", actor=c.name, username=user.username if user else "",
+                     client=c.name, detail="rotated refresh token reused; session revoked")
+        db.commit()
+        return _err("invalid_grant")
+    if not user or user.status != "active" or authflow.is_locked(user) or (c.group_ids and user.group_id not in c.group_ids):
+        svc.revoke_family(db, row.family)
+        db.commit()
+        return _err("invalid_grant")
+    want = scope.split() if scope else row.scope.split()
+    if not set(want) <= set(row.scope.split()):
+        return _err("invalid_scope", "a refresh cannot widen the granted scope")
+    row.rotated = True
+    out = svc.tokens(db, c, user, " ".join(want), row.auth_time, family=row.family)
+    if "refresh_token" not in out:  # narrowed away offline_access: keep the session usable by rotating anyway
+        out["refresh_token"] = svc.issue_refresh(db, c, user, row.scope, row.auth_time, row.family)
+    c.last_used_at = m.utcnow()
+    audit.record(db, "auth", "sso_refresh", actor_type="api", actor=c.name, username=user.username, client=c.name, method="oidc")
+    db.commit()
+    return JSONResponse(out, headers=_NO_STORE)
+
+
+@router.post("/api/oidc/token")
+def token(request: Request, grant_type: str = Form(""), code: str = Form(""), redirect_uri: str = Form(""),
+          client_id: str = Form(""), client_secret: str = Form(""), code_verifier: str = Form(""),
+          refresh_token: str = Form(""), scope: str = Form(""),
+          authorization: str = Header(default=""), db: Session = Depends(get_db)):
+    c = _auth_client(db, request, authorization, client_id, client_secret)
+    if not c:
         return _err("invalid_client", status=401)
+    if grant_type == "refresh_token":
+        return _refresh(db, c, refresh_token, scope)
     if grant_type != "authorization_code":
         return _err("unsupported_grant_type")
     row = db.scalar(select(m.OidcCode).where(m.OidcCode.code_hash == lookup_hash(code)))
@@ -165,10 +223,10 @@ def token(request: Request, grant_type: str = Form(""), code: str = Form(""), re
     if not user or user.status != "active":
         return _err("invalid_grant")
     row.used = True
-    out = svc.tokens(db, c, user, row)
+    out = svc.tokens(db, c, user, row.scope, row.auth_time, row.nonce)
     audit.record(db, "auth", "sso_token", actor_type="api", actor=c.name, username=user.username, client=c.name, method="oidc")
     db.commit()
-    return JSONResponse(out, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    return JSONResponse(out, headers=_NO_STORE)
 
 
 @router.api_route("/api/oidc/userinfo", methods=["GET", "POST"])
@@ -178,3 +236,43 @@ def userinfo(authorization: str = Header(default=""), db: Session = Depends(get_
     if not user or user.status != "active":
         return JSONResponse({"error": "invalid_token"}, 401, headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
     return svc.user_claims(user, claims["scope"])
+
+
+@router.post("/api/oidc/revoke")
+def revoke(request: Request, token: str = Form(""), client_id: str = Form(""), client_secret: str = Form(""),
+           authorization: str = Header(default=""), db: Session = Depends(get_db)):
+    """RFC 7009. Revoking a refresh token ends that app session. Unknown tokens are not an error."""
+    c = _auth_client(db, request, authorization, client_id, client_secret)
+    if not c:
+        return _err("invalid_client", status=401)
+    row = db.scalar(select(m.OidcRefreshToken).where(m.OidcRefreshToken.token_hash == lookup_hash(token)))
+    if row and row.client_id == c.client_id:
+        svc.revoke_family(db, row.family)
+        user = db.get(m.User, row.user_id)
+        audit.record(db, "auth", "sso_revoked", actor_type="api", actor=c.name, username=user.username if user else "", client=c.name)
+        db.commit()
+    return JSONResponse({}, headers=_NO_STORE)
+
+
+@router.api_route("/api/oidc/logout", methods=["GET", "POST"])
+async def logout(request: Request, db: Session = Depends(get_db)):
+    """RP-initiated logout: ends the app's OpenMFA sessions (refresh tokens) and returns to a registered address."""
+    params = dict(request.query_params)
+    if request.method == "POST":
+        params.update({k: str(v) for k, v in (await request.form()).items()})
+    hint = svc.verify_id_token(db, params.get("id_token_hint", "")) if params.get("id_token_hint") else None
+    cid = params.get("client_id") or (hint or {}).get("aud", "")
+    if hint and params.get("client_id") and hint.get("aud") != params["client_id"]:
+        hint = None
+    c = _client(db, cid) if cid else None
+    if c and hint:
+        user = db.get(m.User, int(hint["sub"]))
+        if user:
+            svc.revoke_user(db, user.id, c.client_id)
+            audit.record(db, "auth", "sso_logout", actor_type="user", actor=user.username, username=user.username,
+                         source_ip=client_ip(request), client=c.name, method="oidc")
+            db.commit()
+    target = params.get("post_logout_redirect_uri", "")
+    if c and target and target in (c.post_logout_uris or []):
+        return _back(target, state=params.get("state", ""))
+    return RedirectResponse("/signed-out" + ("?" + urlencode({"app": c.name}) if c else ""), 302)

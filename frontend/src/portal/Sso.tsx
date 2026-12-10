@@ -28,18 +28,21 @@ export default function Sso() {
   const [app, setApp] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [consent, setConsent] = useState<{ token: string; scopes: string[] } | null>(null);
 
   useEffect(() => {
     if (!req) { setErr("This sign-in link is incomplete. Go back to the application and try again."); return; }
     api<{ app: string }>(`${base}/request?req=${encodeURIComponent(req)}`).then((r) => setApp(r.app)).catch((e) => setErr(e.message));
   }, [req, base]);
 
-  async function done(token: string) {
+  async function done(token: string, extra: { consent?: boolean; deny?: boolean } = {}) {
     setBusy(true);
+    setConsent(null);
     try {
-      const r = await fetch(saml ? "/api/saml/complete" : "/api/oidc/authorize/complete", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ req }) });
+      const r = await fetch(saml ? "/api/saml/complete" : "/api/oidc/authorize/complete", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ req, ...extra }) });
       const d = await r.json();
       if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Sign-in failed");
+      if (d.consent) { setConsent({ token, scopes: d.consent.scopes }); setBusy(false); return; }
       if (saml) postToAcs(d.acs, { SAMLResponse: d.saml_response, RelayState: d.relay_state });
       else location.replace(d.redirect);
     } catch (e: any) {
@@ -48,6 +51,25 @@ export default function Sso() {
     }
   }
 
+  if (consent) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="logo"><Logo /> <div>{b.product_name}<div className="small muted" style={{ fontWeight: 500 }}>{b.org_name}</div></div></div>
+          <div className="card stack">
+            <h1>Allow {app}?</h1>
+            <p className="muted">{app} is asking to use:</p>
+            <ul className="list">{consent.scopes.length ? consent.scopes.map((s) => <li key={s}>{s}</li>) : <li>Your sign-in only</li>}</ul>
+            <div className="row">
+              <button className="btn primary" onClick={() => done(consent.token, { consent: true })}>Allow</button>
+              <button className="btn" onClick={() => done(consent.token, { deny: true })}>Cancel</button>
+            </div>
+            <p className="small faint">You can disconnect apps any time in the self-service portal.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (err || busy) {
     return (
       <div className="auth-page">
@@ -63,4 +85,22 @@ export default function Sso() {
   }
   if (!app) return null;
   return <Login subtitle={`Sign in to continue to ${app}.`} onDone={done} />;
+}
+
+/** Shown after an app signs the user out without a registered return address. */
+export function SignedOut() {
+  const b = useBrand();
+  const app = new URLSearchParams(location.search).get("app");
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="logo"><Logo /> <div>{b.product_name}<div className="small muted" style={{ fontWeight: 500 }}>{b.org_name}</div></div></div>
+        <div className="card stack">
+          <h1>You're signed out</h1>
+          <p className="muted">{app ? `You've been signed out of ${app}.` : "You've been signed out."} You can close this window.</p>
+          <a className="btn" href="/">Go to the self-service portal</a>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -13,6 +13,7 @@ from ..deps import check_ip_rate, client_ip, portal_user
 from ..security import lookup_hash, make_session, read_session, serial
 from ..services import audit, authflow, settings_store, webauthn_svc
 from ..services import credentials as cs
+from ..services import oidc as oidc_svc
 from ..services.otp import verify_any
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
@@ -293,6 +294,31 @@ def webauthn_finish(body: WebauthnFinishIn, request: Request, user: m.User = Dep
 def forget_devices(request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
     user.remember_revoked_at = m.utcnow()
     _log(db, user, request, "remembered_devices_revoked")
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/apps")
+def connected_apps(user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    """Apps that can keep the user signed in (active refresh tokens) or that the user has approved."""
+    now = m.utcnow()
+    live = {r.client_id: r.created_at for r in db.scalars(select(m.OidcRefreshToken).where(
+        m.OidcRefreshToken.user_id == user.id, m.OidcRefreshToken.revoked.is_(False), m.OidcRefreshToken.rotated.is_(False),
+        m.OidcRefreshToken.expires_at > now))}
+    consents = {r.client_id: r for r in db.scalars(select(m.OidcConsent).where(m.OidcConsent.user_id == user.id))}
+    out = []
+    for c in db.scalars(select(m.OidcClient).where(m.OidcClient.client_id.in_(set(live) | set(consents)))):
+        out.append({"client_id": c.client_id, "name": c.name, "signed_in": c.client_id in live,
+                    "approved_at": consents[c.client_id].granted_at if c.client_id in consents else None})
+    return {"apps": sorted(out, key=lambda a: a["name"].lower())}
+
+
+@router.delete("/apps/{client_id}")
+def disconnect_app(client_id: str, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
+    n = oidc_svc.revoke_user(db, user.id, client_id)
+    db.execute(m.OidcConsent.__table__.delete().where(m.OidcConsent.user_id == user.id, m.OidcConsent.client_id == client_id))
+    c = db.scalar(select(m.OidcClient).where(m.OidcClient.client_id == client_id))
+    _log(db, user, request, "sso_app_disconnected", f"{c.name if c else client_id} ({n} session(s) ended)")
     db.commit()
     return {"ok": True}
 
