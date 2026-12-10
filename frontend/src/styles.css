@@ -244,3 +244,5 @@ table.t { width: 100%; border-collapse: collapse; }
 .kpi b { font-size: 26px; line-height: 1.1; color: var(--ink); } .kpi span { font-size: 12px; color: var(--ink-3); }
 .kpi.ok b { color: var(--ok); } .kpi.warn b { color: var(--warn); }
 :root[data-theme="dark"] .em-banner { background: #b42318; } :root[data-theme="dark"] .em-banner .btn { color: #b42318; }
+.status-card { display: flex; gap: 14px; align-items: center; }
+.status-card.on .ico { color: var(--ok); background: var(--ok-bg); } .status-card.off .ico { color: var(--warn); background: var(--warn-bg); }

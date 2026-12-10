@@ -14,10 +14,10 @@ const DESC: Record<string, string> = {
 };
 const ORDER = ["push", "totp", "webauthn", "sms", "voice", "hardware", "backup_codes"];
 
-export default function AddMethod({ allowed, onClose, onAdded }: { allowed: string[]; onClose: () => void; onAdded: () => void }) {
-  const [type, setType] = useState("");
+export default function AddMethod({ allowed, onClose, onAdded, initialType = "", title }: { allowed: string[]; onClose: () => void; onAdded: () => void; initialType?: string; title?: string }) {
+  const [type, setType] = useState(initialType);
   return (
-    <Modal title={type ? METHOD_LABEL[type] : "Add a sign-in method"} onClose={onClose} wide={type === "totp" || type === "push"}>
+    <Modal title={title || (type ? METHOD_LABEL[type] : "Add a sign-in method")} onClose={onClose} wide={type === "totp" || type === "push"}>
       {!type ? (
         <div className="stack">
           {ORDER.filter((t) => allowed.includes(t) && (t !== "webauthn" || webauthnSupported())).map((t) => (

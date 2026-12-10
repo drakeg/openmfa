@@ -18,6 +18,7 @@
 - Reset MFA for many users at once
 - Help desk can set up an authenticator with the user on the phone (for desktop apps or users who can't enroll themselves), and can email a temporary code
 - Audit log quick filters
+- Portal shows whether two-step verification is on, since when and when it was last used; authenticator and push methods get "Replace phone" (old one stops working once the new one is verified) and "Add another device"
 
 ## Unreleased — Sprint 3
 - Passkeys and security keys (WebAuthn) in the self-service portal
