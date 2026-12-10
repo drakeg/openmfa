@@ -54,5 +54,7 @@ Design polish (all three interfaces: admin, help desk, user portal + Authenticat
 - ✅ Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
 - ✅ Responsive help desk for tablets/phones
 - ✅ Screenshot review of every screen against a short style guide
+- Portal: status summary at the top (MFA active or not, enrolled since) before the list of methods
+- Portal: clearer authenticator actions — "Replace phone" (new secret, old codes stop working at once) vs "Add another device" (enroll a second authenticator), each saying what happens
 
 Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
