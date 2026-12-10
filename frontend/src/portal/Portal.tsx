@@ -38,11 +38,24 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   const [testing, setTesting] = useState<any>(null);
   const [renaming, setRenaming] = useState<any>(null);
   const [lost, setLost] = useState(false);
+  const [swap, setSwap] = useState<{ c: any; replace: boolean } | null>(null);
 
   if (!me.data) return <div className="portal-wrap stack">{me.error ? <Err e={me.error} /> : <><SkeletonCard /><SkeletonCard lines={4} /></>}</div>;
   const { user, credentials, policy } = me.data;
   const real = credentials.filter((c: any) => c.status !== "pending");
   const reload = () => { me.reload(); act.reload(); };
+  const active = real.filter((c: any) => c.status === "active" && c.type !== "backup_codes");
+  const since = real.reduce((min: string | null, c: any) => (!min || c.created_at < min ? c.created_at : min), null);
+  const lastUsed = real.reduce((max: string | null, c: any) => (c.last_used_at && (!max || c.last_used_at > max) ? c.last_used_at : max), null);
+  async function swapped() {
+    const old = swap!;
+    setSwap(null);
+    if (old.replace) {
+      try { await api(`/api/portal/credentials/${old.c.id}`, { realm: "user", method: "DELETE" }); toast(`Replaced. "${old.c.name}" no longer works.`); }
+      catch (e: any) { toast(`New method added, but removing the old one failed: ${e.message}`, true); }
+    } else toast("Added");
+    reload();
+  }
 
   async function remove(c: any) {
     const last = real.filter((x: any) => x.status === "active" && x.type !== "backup_codes").length <= 1 && c.type !== "backup_codes";
@@ -66,6 +79,13 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           {policy.allow_self_enroll && <button className="btn primary" onClick={() => setAdding(true)}><Icon n="plus" size={16} />Add a method</button>}
         </div>
 
+        <div className={"card status-card " + (active.length ? "on" : "off")}>
+          <span className="ico"><Icon n={active.length ? "shield" : "alert"} /></span>
+          <div style={{ flex: 1 }}>
+            <b>Two-step verification is {active.length ? "on" : "not set up"}</b>
+            <div className="small muted">{active.length ? <>{active.length} active method{active.length === 1 ? "" : "s"} · set up since {fmtDate(since)} · last used {ago(lastUsed)}</> : "Add a method below to keep signing in to VPN and other protected apps."}</div>
+          </div>
+        </div>
         {real.length === 0 && (
           <div className="alert warn">You haven't set up two-step verification yet. Add a method now so you can keep signing in to VPN and other protected apps.</div>
         )}
@@ -92,6 +112,10 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                       <div className="row" style={{ justifyContent: "flex-end" }}>
                         {!["backup_codes", "webauthn"].includes(c.type) && c.status === "active" && <button className="btn sm" onClick={() => setTesting(c)}>Test</button>}
                         {c.type === "backup_codes" && <button className="btn sm" onClick={() => setAdding(true)}>Regenerate</button>}
+                        {["totp", "push"].includes(c.type) && c.status === "active" && policy.allow_self_enroll && <>
+                          <button className="btn sm" title="Set up a new phone. This one stops working as soon as the new one is verified." onClick={() => setSwap({ c, replace: true })}>Replace phone</button>
+                          <button className="btn sm ghost" title="Add a second phone or tablet. This one keeps working." onClick={() => setSwap({ c, replace: false })}>Add another device</button>
+                        </>}
                         <button className="btn sm ghost" onClick={() => setRenaming(c)}>Rename</button>
                         <button className="btn sm danger" onClick={() => remove(c)}>Remove</button>
                       </div>
@@ -130,6 +154,8 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           </div>
         </div>
       </div>
+      {swap && <AddMethod allowed={policy.allowed_methods} initialType={swap.c.type} onClose={() => setSwap(null)} onAdded={swapped}
+        title={swap.replace ? `Replace "${swap.c.name}"` : "Add another device"} />}
       {adding && <AddMethod allowed={policy.allowed_methods} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); reload(); }} />}
       {testing && <TestMethod cred={testing} onClose={() => { setTesting(null); reload(); }} />}
       {renaming && <Rename cred={renaming} onClose={() => { setRenaming(null); reload(); }} />}

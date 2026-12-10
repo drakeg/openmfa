@@ -60,7 +60,7 @@ Help desk and operations
 - ✅ Bulk MFA reset (removes sign-in methods, keeps accounts) from Reports and Users
 - ✅ Help-desk-assisted authenticator setup (keep or replace the current one); email a temporary code to the user
 - ✅ Audit log quick filters; user page shows last sign-in and a "today only" activity filter
-- Portal: status summary at the top (MFA active or not, enrolled since) before the list of methods
-- Portal: clearer authenticator actions — "Replace phone" (new secret, old codes stop working at once) vs "Add another device" (enroll a second authenticator), each saying what happens
+- ✅ Portal: status summary at the top (MFA active or not, enrolled since) before the list of methods
+- ✅ Portal: clearer authenticator actions — "Replace phone" (new secret, old codes stop working at once) vs "Add another device" (enroll a second authenticator), each saying what happens
 
 Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
