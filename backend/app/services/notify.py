@@ -80,7 +80,7 @@ def push_to_devices(user_id: int, payload: dict) -> None:
 
 # ---------------- admin alerts ----------------
 
-ALERT_EVENTS = {"push_denied": "on_push_denied", "user_locked": "on_lockout", "staff_login_failed": "on_staff_login_failure", "temp_code_issued": "on_temp_code"}
+ALERT_EVENTS = {"push_denied": "on_push_denied", "user_locked": "on_lockout", "staff_login_failed": "on_staff_login_failure", "temp_code_issued": "on_temp_code", "emergency_mode": "on_emergency_mode"}
 
 
 def alert(event: str, subject: str, text: str) -> None:

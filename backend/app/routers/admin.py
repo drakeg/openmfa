@@ -15,7 +15,7 @@ from ..config import get_settings as get_app_settings
 from ..db import get_db
 from ..deps import client_ip, staff_user
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, directory, providers, pskc, settings_store, syslog
+from ..services import audit, directory, emergency, providers, pskc, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
 from .helpdesk import user_summary
@@ -24,6 +24,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 admin = staff_user("admin")
 super_admin = staff_user("superadmin")
 reader = staff_user("admin", allow_auditor_read=True)
+staff_any = staff_user("auditor")  # every console shows the emergency banner
 
 
 def _log(db, s, request, action, detail="", username=""):
@@ -695,6 +696,49 @@ def put_setting(key: str, value: dict, request: Request, db: Session = Depends(g
     if key == "syslog":
         syslog.apply(db)
     return res
+
+
+class EmergencyIn(BaseModel):
+    reason: str
+    minutes: int = 60
+    client_ids: list[int] = []
+    group_ids: list[int] = []
+
+
+def _emergency_out(db: Session, v: dict | None) -> dict:
+    if not v:
+        return {"active": False}
+    names = lambda model, ids: [x.name for x in db.scalars(select(model).where(model.id.in_(ids))).all()] if ids else []  # noqa: E731
+    return {"active": True, **v, "clients": names(m.RadiusClient, v["client_ids"]), "groups": names(m.Group, v["group_ids"])}
+
+
+@router.get("/emergency")
+def emergency_status(db: Session = Depends(get_db), s=Depends(staff_any)):
+    out = _emergency_out(db, emergency.status(db))
+    db.commit()  # persists a lazy expiry
+    return out
+
+
+@router.post("/emergency")
+def emergency_start(body: EmergencyIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if len(body.reason.strip()) < 5:
+        raise HTTPException(400, "Give a reason (at least 5 characters)")
+    if not 15 <= body.minutes <= emergency.MAX_MINUTES:
+        raise HTTPException(400, "Duration must be between 15 minutes and 12 hours")
+    v = emergency.start(db, s.username, body.reason, body.minutes, body.client_ids, body.group_ids)
+    out = _emergency_out(db, v)
+    scope = ", ".join(out["clients"] + out["groups"]) or "all RADIUS clients and users"
+    _log(db, s, request, "emergency_mode_enabled", f"{body.minutes} min; scope: {scope}; reason: {v['reason']}")
+    db.commit()
+    return out
+
+
+@router.delete("/emergency")
+def emergency_stop(request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if emergency.stop(db, s.username):
+        _log(db, s, request, "emergency_mode_disabled")
+    db.commit()
+    return {"active": False}
 
 
 LOGO_MAX = 256 * 1024
