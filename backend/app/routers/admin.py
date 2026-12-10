@@ -697,6 +697,42 @@ def put_setting(key: str, value: dict, request: Request, db: Session = Depends(g
     return res
 
 
+LOGO_MAX = 256 * 1024
+_LOGO_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
+
+
+def _logo_type(data: bytes) -> str | None:
+    for magic, mime in _LOGO_MAGIC.items():
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@router.post("/settings/branding/logo")
+async def upload_logo(file: UploadFile, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    """Organization logo shown on every sign-in page and console. PNG, JPEG or WebP only (no SVG: it can carry script)."""
+    data = await file.read(LOGO_MAX + 1)
+    if len(data) > LOGO_MAX:
+        raise HTTPException(413, "Logo must be 256 KB or smaller")
+    mime = _logo_type(data)
+    if not mime:
+        raise HTTPException(400, "Logo must be a PNG, JPEG or WebP image")
+    settings_store.set_logo(db, mime, data)
+    _log(db, s, request, "logo_updated", f"{mime}, {len(data)} bytes")
+    db.commit()
+    return {"logo_url": settings_store.logo_url(db)}
+
+
+@router.delete("/settings/branding/logo")
+def delete_logo(request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    settings_store.set_logo(db, "", b"")
+    _log(db, s, request, "logo_removed")
+    db.commit()
+    return {"logo_url": ""}
+
+
 class TestMsgIn(BaseModel):
     to: str
 

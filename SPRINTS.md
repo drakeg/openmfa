@@ -49,9 +49,9 @@ Single sign-on
 - ✅ Passkeys for staff consoles (authenticator app stays as the backup; reset MFA clears passkeys)
 
 Design polish (all three interfaces: admin, help desk, user portal + Authenticator)
-- Logo upload in branding; dark mode
+- ✅ Logo upload in branding; dark mode
 - Tables: sorting, column filters, bulk actions (users, tokens, audit)
-- Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
+- ✅ Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
 - Responsive help desk for tablets/phones
 - Screenshot review of every screen against a short style guide
 

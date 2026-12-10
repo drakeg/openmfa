@@ -2,7 +2,7 @@ import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { ago, api, session } from "../api";
 import { createPasskey, usePasskey, webauthnSupported } from "../webauthn";
-import { CodeInput, Err, Field, Icon, Logo, Modal, useBrand, useToast } from "../ui";
+import { CodeInput, Err, Field, Icon, Logo, Modal, ThemeToggle, useBrand, useToast } from "../ui";
 
 export type Staff = { id: number; username: string; display_name: string; role: string; must_change_password: boolean };
 export type NavItem = { to: string; label: string; icon: string; minRole?: string; section?: string };
@@ -168,11 +168,12 @@ function StaffPasskeys({ onDone }: { onDone: () => void }) {
 export function Shell({ staff, title, nav, children }: { staff: Staff; title: string; nav: NavItem[]; children: ReactNode }) {
   const [pw, setPw] = useState(false);
   const [pk, setPk] = useState(false);
+  const b = useBrand();
   let lastSection = "";
   return (
     <div className="shell">
       <aside className="side">
-        <div className="brandmark"><Logo size={28} /><div>OpenMFA<small>{title}</small></div></div>
+        <div className="brandmark"><Logo size={28} /><div>{b.logo_url ? b.org_name || "OpenMFA" : "OpenMFA"}<small>{title}</small></div></div>
         {nav.filter((n) => !n.minRole || can(staff, n.minRole)).map((n) => {
           const head = n.section && n.section !== lastSection ? <div className="sect">{n.section}</div> : null;
           lastSection = n.section || lastSection;
@@ -190,6 +191,7 @@ export function Shell({ staff, title, nav, children }: { staff: Staff; title: st
             <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => setPw(true)}>Password</button>
             {webauthnSupported() && <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => setPk(true)}>Passkeys</button>}
             <button className="btn sm ghost" style={{ color: "#c7d2fe" }} onClick={() => { session.clear("staff"); location.reload(); }}>Sign out</button>
+            <ThemeToggle style={{ color: "#c7d2fe" }} />
           </div>
         </div>
       </aside>
