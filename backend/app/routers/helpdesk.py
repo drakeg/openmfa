@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -90,6 +90,7 @@ class TempCodeIn(BaseModel):
     hours: int = Field(8, ge=1, le=720)
     uses: int = Field(1, ge=1, le=100)
     reason: str = ""
+    email_user: bool = False
 
 
 @router.post("/users/{uid}/temp-code")
@@ -100,12 +101,59 @@ def temp_code(uid: int, body: TempCodeIn, request: Request, db: Session = Depend
         raise HTTPException(400, f"Policy '{policy.name}' allows at most {policy.temp_code_max_hours} hours")
     code = numeric_code(8)
     db.add(m.TempCode(user_id=u.id, code_hash=lookup_hash(code), expires_at=m.utcnow() + timedelta(hours=body.hours), uses_remaining=body.uses, issued_by=s.username, reason=body.reason[:300]))
-    _log(db, s, request, "temp_code_issued", u, f"{body.hours}h, {body.uses} use(s): {body.reason}")
+    emailed = False
+    if body.email_user:
+        if not u.email:
+            raise HTTPException(400, "This user has no email address")
+        try:
+            providers.send_email(db, u.email, "Your temporary sign-in code",
+                                 f"Your temporary sign-in code is {code}\n\nIt works {body.uses} time(s) and expires in {body.hours} hour(s). "
+                                 "If you didn't ask the help desk for this, contact them right away.")
+            emailed = True
+        except providers.DeliveryError as e:
+            raise HTTPException(502, f"Couldn't email the code: {e}") from e
+    _log(db, s, request, "temp_code_issued", u, f"{body.hours}h, {body.uses} use(s){', emailed' if emailed else ''}: {body.reason}")
     db.commit()
     from ..services import notify
 
     notify.alert("temp_code_issued", f"Temporary code issued for {u.username}", f"{s.username} issued a {body.hours}h / {body.uses}-use temporary code for {u.username}. Reason: {body.reason}")
-    return {"code": code, "expires_in_hours": body.hours, "uses": body.uses}
+    return {"code": code, "expires_in_hours": body.hours, "uses": body.uses, "emailed": emailed}
+
+
+class AssistedIn(BaseModel):
+    name: str = "Authenticator (help desk)"
+
+
+class AssistedConfirmIn(BaseModel):
+    credential_id: int
+    code: str
+    replace: bool = False
+
+
+@router.post("/users/{uid}/assisted-totp")
+def assisted_totp_start(uid: int, body: AssistedIn, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
+    """Help-desk-assisted setup for desktop authenticators or users who can't self-enroll. The secret is shown
+    once to the agent; the credential stays pending until the user reads back a matching code."""
+    u = _user(db, uid)
+    res = cs.begin_totp(db, u, body.name[:100] or "Authenticator (help desk)", enforce_policy=False)
+    _log(db, s, request, "assisted_enrollment_started", u)
+    db.commit()
+    return res
+
+
+@router.post("/users/{uid}/assisted-totp/confirm")
+def assisted_totp_confirm(uid: int, body: AssistedConfirmIn, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
+    u = _user(db, uid)
+    c = cs.confirm_totp(db, u, body.credential_id, body.code)
+    replaced = []
+    if body.replace:
+        for old in list(u.credentials):
+            if old.id != c.id and old.type in (m.CRED_TOTP, m.CRED_PUSH) and old.status != "pending":
+                replaced.append(old.serial)
+                cs.remove(db, u, old)
+    _log(db, s, request, "credential_added", u, f"totp {c.serial} (help desk assisted{'; replaced ' + ', '.join(replaced) if replaced else ''})")
+    db.commit()
+    return {"ok": True, "credential": cs.serialize(c), "replaced": replaced}
 
 
 @router.delete("/users/{uid}/temp-codes")
@@ -249,6 +297,14 @@ def backup_codes(uid: int, request: Request, db: Session = Depends(get_db), s=De
 @router.post("/users/{uid}/invite")
 def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
     u = _user(db, uid)
+    res = send_invite(db, u)
+    _log(db, s, request, "enrollment_invite_sent", u, "emailed" if res["emailed"] else "link only")
+    db.commit()
+    return res
+
+
+def send_invite(db: Session, u: m.User) -> dict:
+    """Create an enrollment link for the user and email it when they have an address. Caller logs and commits."""
     from ..services import settings_store
 
     hours = int(settings_store.get(db, "enrollment").get("invite_hours", 72))
@@ -264,8 +320,6 @@ def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(
             sent = True
         except providers.DeliveryError:
             sent = False
-    _log(db, s, request, "enrollment_invite_sent", u, "emailed" if sent else "link only")
-    db.commit()
     from ..services.credentials import qr
 
     return {"url": url, "qr": qr(url), "emailed": sent, "expires_in_hours": hours}
@@ -291,3 +345,76 @@ def notes(uid: int, body: NotesIn, request: Request, db: Session = Depends(get_d
     _log(db, s, request, "user_notes_updated", u)
     db.commit()
     return {"ok": True}
+
+
+class ResetIn(BaseModel):
+    ids: list[int]
+
+
+@router.post("/users/reset-mfa")
+def bulk_reset_mfa(body: ResetIn, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
+    """Remove every sign-in method from the selected users (the accounts stay). They enroll again at next sign-in;
+    hardware tokens return to inventory."""
+    if not body.ids or len(body.ids) > 500:
+        raise HTTPException(400, "Select between 1 and 500 users")
+    done = 0
+    for u in db.scalars(select(m.User).where(m.User.id.in_(body.ids))).all():
+        creds = list(u.credentials)
+        for c in creds:
+            cs.remove(db, u, c)
+        for t in db.scalars(select(m.TempCode).where(m.TempCode.user_id == u.id)):
+            db.delete(t)
+        _log(db, s, request, "mfa_reset", u, f"{len(creds)} sign-in method(s) removed")
+        done += 1
+    db.commit()
+    return {"count": done}
+
+
+REG_ACTIONS = ("credential_added",)  # by staff: hardware assigned or help-desk-assisted setup
+
+
+@router.get("/reports")
+def reports(days: int = 90, db: Session = Depends(get_db), s=Depends(reader)):
+    """Enrollment and help desk reports. Everything is computed from users, credentials and the audit log."""
+    now = m.utcnow()
+    first = dict(db.execute(select(m.Credential.user_id, func.min(m.Credential.created_at))
+                            .where(m.Credential.status == "active", m.Credential.user_id.is_not(None)).group_by(m.Credential.user_id)).all())
+    users = db.scalars(select(m.User).order_by(m.User.username)).all()
+    rows, stale = [], []
+    for u in users:
+        since = first.get(u.id)
+        rows.append({"id": u.id, "username": u.username, "display_name": u.display_name, "email": u.email,
+                     "status": u.status, "enrolled": since is not None, "enrolled_on": since, "last_auth_at": u.last_auth_at})
+        if since and (not u.last_auth_at or u.last_auth_at < now - timedelta(days=90)):
+            stale.append({"id": u.id, "username": u.username, "enrolled_on": since, "days_enrolled": (now - since).days, "last_auth_at": u.last_auth_at})
+    enrolled_dates = [d for d in first.values()]
+    summary = {
+        "total": len(users), "enrolled": len(first), "not_enrolled": len(users) - len(first),
+        "enrolled_7d": sum(d >= now - timedelta(days=7) for d in enrolled_dates),
+        "enrolled_30d": sum(d >= now - timedelta(days=30) for d in enrolled_dates),
+        "enrolled_90d": sum(d >= now - timedelta(days=90) for d in enrolled_dates),
+        "stale_90d": len(stale),
+        "active_temp_codes": db.scalar(select(func.count(m.TempCode.id)).where(m.TempCode.expires_at > now, m.TempCode.uses_remaining > 0)),
+        "unassigned_tokens": db.scalar(select(func.count(m.Credential.id)).where(m.Credential.type == m.CRED_HARDWARE, m.Credential.user_id.is_(None))),
+    }
+    since = now - timedelta(days=days)
+    staff_ev = db.scalars(select(m.AuditEvent).where(m.AuditEvent.actor_type == "staff", m.AuditEvent.ts >= since, m.AuditEvent.username != "")).all()
+    agents: dict[str, dict] = {}
+    for e in staff_ev:
+        a = agents.setdefault(e.actor, {"agent": e.actor, "registrations": 0, "links": 0, "temp_issued": 0, "temp_revoked": 0, "resets": 0, "total": 0, "last": e.ts})
+        a["registrations"] += e.action in REG_ACTIONS
+        a["links"] += e.action == "enrollment_invite_sent"
+        a["temp_issued"] += e.action == "temp_code_issued"
+        a["temp_revoked"] += e.action == "temp_codes_revoked"
+        a["resets"] += e.action == "mfa_reset"
+        a["total"] += 1
+        a["last"] = max(a["last"], e.ts)
+    ev = lambda cond, n: [  # noqa: E731
+        {"username": e.username, "actor": e.actor, "actor_type": e.actor_type, "method": e.method, "detail": e.detail, "ts": e.ts}
+        for e in db.scalars(select(m.AuditEvent).where(cond).order_by(m.AuditEvent.ts.desc()).limit(n))]
+    return {
+        "summary": summary, "users": rows, "stale": sorted(stale, key=lambda x: -x["days_enrolled"]),
+        "agents": sorted(agents.values(), key=lambda a: -a["total"]), "days": days,
+        "temp_codes": ev(m.AuditEvent.action == "temp_code_issued", 100),
+        "enrollments": ev(m.AuditEvent.action == "credential_added", 50),
+    }

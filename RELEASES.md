@@ -9,6 +9,15 @@
 - Dark mode in every interface: follows the device setting, with a toggle that is remembered per browser
 - In-app confirmation dialogs replace browser pop-ups; backup codes open in a dialog with a copy button
 - Loading skeletons and clearer empty states across the consoles and portal
+- Sortable tables for users, hardware tokens and the audit log; user filters by status, enrollment, source and group
+- Bulk actions: enable, disable, unlock, send enrollment links or delete many users at once; delete many unassigned tokens; export or copy selected audit events
+- Help desk works on tablets and phones: compact navigation, stacked sign-in methods and activity, full-width actions
+- Escape now closes only the top dialog
+- Emergency mode for outages: admins can let RADIUS sign-ins through on the password alone for a set time, optionally only for some RADIUS clients or groups; every console shows a banner and every such sign-in is audited
+- Reports page for help desk and admins: enrollment summary, enrollment status with CSV, stale enrollments, help desk activity by agent, temporary codes and recent enrollments
+- Reset MFA for many users at once
+- Help desk can set up an authenticator with the user on the phone (for desktop apps or users who can't enroll themselves), and can email a temporary code
+- Audit log quick filters
 
 ## Unreleased — Sprint 3
 - Passkeys and security keys (WebAuthn) in the self-service portal

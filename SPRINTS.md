@@ -50,9 +50,17 @@ Single sign-on
 
 Design polish (all three interfaces: admin, help desk, user portal + Authenticator)
 - ✅ Logo upload in branding; dark mode
-- Tables: sorting, column filters, bulk actions (users, tokens, audit)
+- ✅ Tables: sorting, column filters, bulk actions (users, tokens, audit)
 - ✅ Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
-- Responsive help desk for tablets/phones
-- Screenshot review of every screen against a short style guide
+- ✅ Responsive help desk for tablets/phones
+- ✅ Screenshot review of every screen against a short style guide
+Help desk and operations
+- ✅ Emergency mode: admin break-glass that skips the second factor for RADIUS (password still required), with a reason, auto-off (15 min–12 h), optional client/group scope, banner in every console, admin alert, audit of every sign-in it lets through
+- ✅ Reports page: enrollment summary, enrollment status (filter, sort, CSV), stale enrollments, help desk activity by agent, temporary codes issued, recent enrollments
+- ✅ Bulk MFA reset (removes sign-in methods, keeps accounts) from Reports and Users
+- ✅ Help-desk-assisted authenticator setup (keep or replace the current one); email a temporary code to the user
+- ✅ Audit log quick filters; user page shows last sign-in and a "today only" activity filter
+- Portal: status summary at the top (MFA active or not, enrolled since) before the list of methods
+- Portal: clearer authenticator actions — "Replace phone" (new secret, old codes stop working at once) vs "Add another device" (enroll a second authenticator), each saying what happens
 
 Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)

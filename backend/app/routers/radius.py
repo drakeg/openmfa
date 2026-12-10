@@ -18,7 +18,7 @@ from .. import models as m
 from ..config import get_settings
 from ..db import get_db
 from ..security import ct_equal, decrypt, lookup_hash, random_token
-from ..services import audit, authflow
+from ..services import audit, authflow, emergency
 from ..services.otp import verify_any
 
 router = APIRouter(prefix="/api/radius", tags=["radius"])
@@ -286,6 +286,15 @@ def authenticate(db: Session, body: dict) -> dict:
         audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="invalid first factor", **ctx.kw())
         db.commit()
         return reject()
+
+    # ---- emergency mode: password verified above; second factor skipped while an admin's break-glass is on ----
+    em = emergency.applies(db, user, client)
+    if em:
+        authflow.register_success(user)
+        audit.record(db, "auth", "radius_auth", username=user.username, method="emergency",
+                     detail=f"second factor skipped: emergency mode ({em['reason']})", **ctx.kw())
+        db.commit()
+        return accept_for(user)
 
     if not authflow.has_usable_credential(user, policy, radius=True):
         if authflow.grace_allows(policy):

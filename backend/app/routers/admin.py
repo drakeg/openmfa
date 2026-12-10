@@ -15,15 +15,16 @@ from ..config import get_settings as get_app_settings
 from ..db import get_db
 from ..deps import client_ip, staff_user
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, directory, providers, pskc, settings_store, syslog
+from ..services import audit, directory, emergency, providers, pskc, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
-from .helpdesk import user_summary
+from .helpdesk import send_invite, user_summary
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 admin = staff_user("admin")
 super_admin = staff_user("superadmin")
 reader = staff_user("admin", allow_auditor_read=True)
+staff_any = staff_user("auditor")  # every console shows the emergency banner
 
 
 def _log(db, s, request, action, detail="", username=""):
@@ -100,14 +101,70 @@ class UserIn(BaseModel):
 
 
 @router.get("/users")
-def list_users(q: str = "", offset: int = 0, limit: int = 100, db: Session = Depends(get_db), s=Depends(reader)):
+def list_users(q: str = "", status: str = "", enrolled: str = "", source: str = "", group_id: int | None = None,
+               sort: str = "username", dir: str = "asc", offset: int = 0, limit: int = 100,
+               db: Session = Depends(get_db), s=Depends(reader)):
     stmt = select(m.User)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(m.User.username.ilike(like), m.User.email.ilike(like), m.User.display_name.ilike(like)))
+    if status == "locked":
+        stmt = stmt.where(m.User.locked.is_(True))
+    elif status in ("active", "disabled"):
+        stmt = stmt.where(m.User.status == status)
+    if enrolled in ("yes", "no"):
+        has = select(m.Credential.id).where(m.Credential.user_id == m.User.id, m.Credential.status == "active").exists()
+        stmt = stmt.where(has if enrolled == "yes" else ~has)
+    if source:
+        stmt = stmt.where(m.User.source == source)
+    if group_id is not None:
+        stmt = stmt.where(m.User.group_id == group_id)
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
-    users = db.scalars(stmt.order_by(m.User.username).offset(offset).limit(min(limit, 500))).all()
+    col = USER_SORT.get(sort, m.User.username)
+    order = col.desc().nulls_last() if dir == "desc" else col.asc().nulls_first()
+    users = db.scalars(stmt.order_by(order, m.User.id).offset(offset).limit(min(limit, 500))).all()
     return {"total": total, "items": [user_summary(u) for u in users]}
+
+
+USER_SORT = {"username": m.User.username, "display_name": m.User.display_name, "status": m.User.status, "source": m.User.source,
+             "last_auth_at": m.User.last_auth_at, "created_at": m.User.created_at,
+             "credential_count": select(func.count(m.Credential.id)).where(m.Credential.user_id == m.User.id, m.Credential.status == "active")
+             .correlate(m.User).scalar_subquery()}
+USER_BULK = ("enable", "disable", "unlock", "invite", "delete")
+
+
+class BulkIn(BaseModel):
+    ids: list[int]
+    action: str = ""
+
+
+@router.post("/users/bulk")
+def bulk_users(body: BulkIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    """Apply one action to many users. Each user gets its own audit event, as if done one at a time."""
+    if body.action not in USER_BULK:
+        raise HTTPException(400, "Unknown action")
+    if not body.ids or len(body.ids) > 500:
+        raise HTTPException(400, "Select between 1 and 500 users")
+    done, emailed = 0, 0
+    for u in db.scalars(select(m.User).where(m.User.id.in_(body.ids))).all():
+        if body.action in ("enable", "disable"):
+            u.status = "active" if body.action == "enable" else "disabled"
+            _log(db, s, request, "user_updated", "status (bulk)", u.username)
+        elif body.action == "unlock":
+            u.locked, u.locked_until, u.failed_attempts = False, None, 0
+            _log(db, s, request, "user_unlocked", "bulk", u.username)
+        elif body.action == "invite":
+            r = send_invite(db, u)
+            emailed += r["emailed"]
+            _log(db, s, request, "enrollment_invite_sent", "bulk, " + ("emailed" if r["emailed"] else "no email address"), u.username)
+        else:
+            for c in list(u.credentials):
+                cs.remove(db, u, c)
+            _log(db, s, request, "user_deleted", "bulk", u.username)
+            db.delete(u)
+        done += 1
+    db.commit()
+    return {"ok": True, "count": done, "emailed": emailed}
 
 
 @router.post("/users")
@@ -393,6 +450,27 @@ async def import_tokens(file: UploadFile, request: Request, psk: str = Form(""),
     _log(db, s, request, "tokens_imported", f"{created} tokens")
     db.commit()
     return {"created": created, "errors": errors[:50]}
+
+
+class IdsIn(BaseModel):
+    ids: list[int]
+
+
+@router.post("/tokens/bulk-delete")
+def bulk_delete_tokens(body: IdsIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    """Delete unassigned hardware tokens. Assigned tokens are skipped, not an error."""
+    if not body.ids or len(body.ids) > 1000:
+        raise HTTPException(400, "Select between 1 and 1000 tokens")
+    deleted, skipped = 0, 0
+    for c in db.scalars(select(m.Credential).where(m.Credential.id.in_(body.ids), m.Credential.type == m.CRED_HARDWARE)).all():
+        if c.user_id:
+            skipped += 1
+            continue
+        _log(db, s, request, "token_deleted", f"{c.serial} (bulk)")
+        db.delete(c)
+        deleted += 1
+    db.commit()
+    return {"deleted": deleted, "skipped": skipped}
 
 
 @router.delete("/tokens/{cid}")
@@ -697,6 +775,49 @@ def put_setting(key: str, value: dict, request: Request, db: Session = Depends(g
     return res
 
 
+class EmergencyIn(BaseModel):
+    reason: str
+    minutes: int = 60
+    client_ids: list[int] = []
+    group_ids: list[int] = []
+
+
+def _emergency_out(db: Session, v: dict | None) -> dict:
+    if not v:
+        return {"active": False}
+    names = lambda model, ids: [x.name for x in db.scalars(select(model).where(model.id.in_(ids))).all()] if ids else []  # noqa: E731
+    return {"active": True, **v, "clients": names(m.RadiusClient, v["client_ids"]), "groups": names(m.Group, v["group_ids"])}
+
+
+@router.get("/emergency")
+def emergency_status(db: Session = Depends(get_db), s=Depends(staff_any)):
+    out = _emergency_out(db, emergency.status(db))
+    db.commit()  # persists a lazy expiry
+    return out
+
+
+@router.post("/emergency")
+def emergency_start(body: EmergencyIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if len(body.reason.strip()) < 5:
+        raise HTTPException(400, "Give a reason (at least 5 characters)")
+    if not 15 <= body.minutes <= emergency.MAX_MINUTES:
+        raise HTTPException(400, "Duration must be between 15 minutes and 12 hours")
+    v = emergency.start(db, s.username, body.reason, body.minutes, body.client_ids, body.group_ids)
+    out = _emergency_out(db, v)
+    scope = ", ".join(out["clients"] + out["groups"]) or "all RADIUS clients and users"
+    _log(db, s, request, "emergency_mode_enabled", f"{body.minutes} min; scope: {scope}; reason: {v['reason']}")
+    db.commit()
+    return out
+
+
+@router.delete("/emergency")
+def emergency_stop(request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    if emergency.stop(db, s.username):
+        _log(db, s, request, "emergency_mode_disabled")
+    db.commit()
+    return {"active": False}
+
+
 LOGO_MAX = 256 * 1024
 _LOGO_MAGIC = {b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
 
@@ -768,7 +889,11 @@ def test_delivery(kind: str, body: TestMsgIn, db: Session = Depends(get_db), s=D
 
 # ---------------- audit / reports ----------------
 
-def _audit_query(q: str, category: str, result: str, username: str, days: int):
+AUDIT_SORT = {"ts": m.AuditEvent.ts, "action": m.AuditEvent.action, "username": m.AuditEvent.username, "result": m.AuditEvent.result,
+              "actor": m.AuditEvent.actor, "source_ip": m.AuditEvent.source_ip}
+
+
+def _audit_query(q: str, category: str, result: str, username: str, days: int, sort: str = "ts", dir: str = "desc"):
     stmt = select(m.AuditEvent).where(m.AuditEvent.ts >= m.utcnow() - timedelta(days=days))
     if category:
         stmt = stmt.where(m.AuditEvent.category == category)
@@ -780,7 +905,8 @@ def _audit_query(q: str, category: str, result: str, username: str, days: int):
         like = f"%{q}%"
         stmt = stmt.where(or_(m.AuditEvent.action.ilike(like), m.AuditEvent.username.ilike(like), m.AuditEvent.actor.ilike(like),
                               m.AuditEvent.detail.ilike(like), m.AuditEvent.source_ip.ilike(like), m.AuditEvent.client.ilike(like)))
-    return stmt.order_by(m.AuditEvent.ts.desc())
+    col = AUDIT_SORT.get(sort, m.AuditEvent.ts)
+    return stmt.order_by(col.asc() if dir == "asc" else col.desc(), m.AuditEvent.id.desc())
 
 
 AUDIT_COLS = ["ts", "category", "action", "result", "actor_type", "actor", "username", "method", "source_ip", "client", "detail"]
@@ -788,8 +914,8 @@ AUDIT_COLS = ["ts", "category", "action", "result", "actor_type", "actor", "user
 
 @router.get("/audit")
 def audit_log(q: str = "", category: str = "", result: str = "", username: str = "", days: int = 30, offset: int = 0, limit: int = 100,
-              db: Session = Depends(get_db), s=Depends(reader)):
-    stmt = _audit_query(q, category, result, username, days)
+              sort: str = "ts", dir: str = "desc", db: Session = Depends(get_db), s=Depends(reader)):
+    stmt = _audit_query(q, category, result, username, days, sort, dir)
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.scalars(stmt.offset(offset).limit(min(limit, 500))).all()
     return {"total": total, "items": [{c: getattr(e, c) for c in ["id", *AUDIT_COLS]} for e in items]}
