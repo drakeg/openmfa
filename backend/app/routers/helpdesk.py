@@ -249,6 +249,14 @@ def backup_codes(uid: int, request: Request, db: Session = Depends(get_db), s=De
 @router.post("/users/{uid}/invite")
 def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(writer)):
     u = _user(db, uid)
+    res = send_invite(db, u)
+    _log(db, s, request, "enrollment_invite_sent", u, "emailed" if res["emailed"] else "link only")
+    db.commit()
+    return res
+
+
+def send_invite(db: Session, u: m.User) -> dict:
+    """Create an enrollment link for the user and email it when they have an address. Caller logs and commits."""
     from ..services import settings_store
 
     hours = int(settings_store.get(db, "enrollment").get("invite_hours", 72))
@@ -264,8 +272,6 @@ def invite(uid: int, request: Request, db: Session = Depends(get_db), s=Depends(
             sent = True
         except providers.DeliveryError:
             sent = False
-    _log(db, s, request, "enrollment_invite_sent", u, "emailed" if sent else "link only")
-    db.commit()
     from ..services.credentials import qr
 
     return {"url": url, "qr": qr(url), "emailed": sent, "expires_in_hours": hours}

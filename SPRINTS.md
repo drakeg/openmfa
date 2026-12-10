@@ -50,9 +50,9 @@ Single sign-on
 
 Design polish (all three interfaces: admin, help desk, user portal + Authenticator)
 - ✅ Logo upload in branding; dark mode
-- Tables: sorting, column filters, bulk actions (users, tokens, audit)
+- ✅ Tables: sorting, column filters, bulk actions (users, tokens, audit)
 - ✅ Empty states, skeleton loading, consistent toasts/confirm dialogs (no browser confirm/alert)
-- Responsive help desk for tablets/phones
-- Screenshot review of every screen against a short style guide
+- ✅ Responsive help desk for tablets/phones
+- ✅ Screenshot review of every screen against a short style guide
 
 Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)

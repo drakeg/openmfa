@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ago, api, download, fmtDate, METHOD_LABEL } from "../api";
 import { UserDetail, UserTable } from "../helpdesk/Helpdesk";
-import { Can, staffCtx } from "../staff/ctx";
+import { can } from "../staff/Shell";
+import { Can, staffCtx, useStaff } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
-import { Badge, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Status, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
+import { Badge, BulkBar, CheckAll, CheckOne, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Sort, SortTh, sortRows, Status, useSelection, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
 import { EditModal, FormFields, Spec } from "./Form";
 import SsoApps from "./SsoApps";
 
@@ -124,29 +125,67 @@ function Users() {
   const [q, setQ] = useState("");
   const [qd, setQd] = useState("");
   const [page, setPage] = useState(0);
+  const [f, setF] = useState({ status: "", enrolled: "", source: "", group_id: "" });
+  const [sort, setSort] = useState<Sort>({ k: "username", dir: "asc" });
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const staff = useStaff();
+  const isAdmin = can(staff, "admin");
+  const sel = useSelection();
+  const toast = useToast();
+  const confirm = useConfirm();
   useEffect(() => { const t = setTimeout(() => { setQd(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
-  const res = useLoad(() => api(`/api/admin/users?q=${encodeURIComponent(qd)}&offset=${page * 100}&limit=100`, { realm: "staff" }), [qd, page]);
+  const qs = new URLSearchParams({ q: qd, ...f, sort: sort.k, dir: sort.dir, offset: String(page * 100), limit: "100" });
+  [...qs.keys()].forEach((k) => !qs.get(k) && qs.delete(k));
+  const res = useLoad(() => api(`/api/admin/users?${qs}`, { realm: "staff" }), [qs.toString()]);
   const refs = useRefs();
+  const setFilter = (k: keyof typeof f, v: string) => { setF({ ...f, [k]: v }); setPage(0); sel.clear(); };
+  const filtered = Object.values(f).some(Boolean) || !!qd;
   const userSpecs: Spec[] = [
     { key: "username", label: "Username" }, { key: "display_name", label: "Display name" },
     { key: "email", label: "Email" }, { key: "phone", label: "Mobile phone", hint: "E.164, e.g. +15551234567" },
     { key: "password", label: "Password (local users)", type: "password", hint: "Optional if a directory validates passwords, or the policy is OTP-only." },
     { key: "group_id", label: "Group", type: "select", options: refs.groupOpts }, { key: "policy_id", label: "Policy override", type: "select", options: refs.policyOpts },
   ];
+  async function bulk(action: string, verb: string) {
+    const n = sel.count;
+    if (action === "delete" && !(await confirm({ title: `Delete ${n} user${n === 1 ? "" : "s"}?`, body: "All their sign-in methods are removed. Hardware tokens return to inventory. This can't be undone.", confirm: `Delete ${n}`, danger: true }))) return;
+    if (action === "disable" && !(await confirm({ title: `Disable ${n} user${n === 1 ? "" : "s"}?`, body: "They can't sign in anywhere until enabled again.", confirm: "Disable", danger: true }))) return;
+    setBusy(true);
+    try {
+      const r = await api("/api/admin/users/bulk", { realm: "staff", body: { ids: sel.ids, action } });
+      toast(action === "invite" ? `Enrollment links sent to ${r.emailed} of ${r.count} (others have no email address)` : `${verb} ${r.count} user${r.count === 1 ? "" : "s"}`);
+      sel.clear(); res.reload();
+    } catch (e: any) { toast(e.message, true); } finally { setBusy(false); }
+  }
+  const total = res.data?.total;
   return (
     <>
-      <PageHead title="Users" sub={`${res.data?.total ?? "…"} users`} actions={<Can role="admin">
+      <PageHead title="Users" sub={`${total ?? "…"} users${filtered ? " match" : ""}`} actions={<Can role="admin">
         <button className="btn" onClick={() => download("/api/admin/reports/users.csv", "openmfa-users.csv")}><Icon n="download" size={16} />Credential report</button>
         <button className="btn" onClick={() => setImporting(true)}>Import CSV</button>
         <button className="btn primary" onClick={() => setAdding(true)}><Icon n="plus" size={16} />Add user</button>
       </Can>} />
       <div className="card flush">
-        <div className="card-h"><div className="row" style={{ flex: 1 }}><Icon n="search" /><input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} style={{ border: "none", outline: "none", padding: 4 }} /></div>
+        <div className="card-h"><div className="row" style={{ flex: 1, minWidth: 0 }}><Icon n="search" /><input placeholder="Search users…" value={q} onChange={(e) => setQ(e.target.value)} className="search-input" /></div>
           <div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><span className="small faint">Page {page + 1}</span><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
+        <div className="filters">
+          <select aria-label="Status" value={f.status} onChange={(e) => setFilter("status", e.target.value)}><option value="">Any status</option><option value="active">Active</option><option value="disabled">Disabled</option><option value="locked">Locked</option></select>
+          <select aria-label="Enrollment" value={f.enrolled} onChange={(e) => setFilter("enrolled", e.target.value)}><option value="">Enrolled or not</option><option value="yes">Enrolled</option><option value="no">Not enrolled</option></select>
+          <select aria-label="Source" value={f.source} onChange={(e) => setFilter("source", e.target.value)}><option value="">Any source</option><option value="local">Local</option><option value="directory">Directory</option></select>
+          <select aria-label="Group" value={f.group_id} onChange={(e) => setFilter("group_id", e.target.value)}><option value="">Any group</option>{refs.groupOpts.filter((g) => g.value != null).map((g) => <option key={g.value} value={g.value!}>{g.label}</option>)}</select>
+          {Object.values(f).some(Boolean) && <button className="btn sm ghost" onClick={() => { setF({ status: "", enrolled: "", source: "", group_id: "" }); sel.clear(); }}>Clear filters</button>}
+        </div>
+        {isAdmin && <BulkBar s={sel} noun="user">
+          <button className="btn sm" disabled={busy} onClick={() => bulk("enable", "Enabled")}>Enable</button>
+          <button className="btn sm" disabled={busy} onClick={() => bulk("disable", "Disabled")}>Disable</button>
+          <button className="btn sm" disabled={busy} onClick={() => bulk("unlock", "Unlocked")}>Unlock</button>
+          <button className="btn sm" disabled={busy} onClick={() => bulk("invite", "Invited")}>Send enrollment link</button>
+          <button className="btn sm danger" disabled={busy} onClick={() => bulk("delete", "Deleted")}>Delete</button>
+        </BulkBar>}
         <Err e={res.error} />
-        {!res.error && <UserTable users={res.data?.items ?? null} base="/admin" />}
+        {!res.error && <UserTable users={res.data?.items ?? null} base="/admin" sort={sort} onSort={(x) => { setSort(x); setPage(0); }} sel={isAdmin ? sel : undefined} />}
       </div>
       {adding && <EditModal title="Add user" path="/api/admin/users" specs={userSpecs} initial={{}} onClose={(s) => { setAdding(false); s && res.reload(); }} />}
       {importing && <ImportModal title="Import users" path="/api/admin/users/import" help={<>CSV with a header row: <code>username,email,display_name,phone,group</code>. Existing usernames are skipped. Users then enroll through the portal or an enrollment link.</>} onClose={() => { setImporting(false); res.reload(); }} />}
@@ -245,7 +284,7 @@ function ConfigList({ title, sub, path, specs, columns, blank, extraActions, edi
           <table className="t">
             <thead><tr>{columns.map((c) => <th key={c.label}>{c.label}</th>)}<th /></tr></thead>
             <tbody>
-              {!list.data && <SkeletonRows cols={3} />}{list.data?.map((r) => (
+              {!list.data && <SkeletonRows cols={columns.length + 1} />}{list.data?.map((r) => (
                 <tr key={r.id}>
                   {columns.map((c) => <td key={c.label}>{c.render(r)}</td>)}
                   <td style={{ textAlign: "right" }}><Can role="admin"><div className="row" style={{ justifyContent: "flex-end", gap: 6 }}>
@@ -392,30 +431,44 @@ function Tokens() {
   const [q, setQ] = useState("");
   const list = useLoad(() => api<any[]>(`/api/admin/tokens?state=${state}&q=${encodeURIComponent(q)}`, { realm: "staff" }), [state, q]);
   const [imp, setImp] = useState(false);
+  const [sort, setSort] = useState<Sort>({ k: "serial", dir: "asc" });
   const toast = useToast();
   const confirm = useConfirm();
+  const sel = useSelection();
+  const isAdmin = can(useStaff(), "admin");
+  const rows = sortRows(list.data, sort, { serial: (t) => t.serial, model: (t) => t.model, type: (t) => (t.period ? "TOTP" : "HOTP"), username: (t) => t.username, last_used_at: (t) => t.last_used_at });
+  const free = (list.data || []).filter((t) => !t.username).map((t) => t.id);
+  async function bulkDelete() {
+    const n = sel.count;
+    if (!(await confirm({ title: `Delete ${n} token${n === 1 ? "" : "s"}?`, body: "They're removed from inventory and their seeds are destroyed. Assigned tokens are skipped.", confirm: `Delete ${n}`, danger: true }))) return;
+    try { const r = await api("/api/admin/tokens/bulk-delete", { realm: "staff", body: { ids: sel.ids } }); toast(`Deleted ${r.deleted}${r.skipped ? `, skipped ${r.skipped} assigned` : ""}`); sel.clear(); list.reload(); }
+    catch (e: any) { toast(e.message, true); }
+  }
+  const th = (label: string, k: string, extra: { desc?: boolean; className?: string } = {}) => <SortTh label={label} k={k} sort={sort} onSort={setSort} {...extra} />;
   return (
     <>
       <PageHead title="Hardware tokens" sub="OATH HOTP/TOTP key fobs and cards. Import seed files from your vendor, then assign to users (help desk) or let users self-register by serial number."
         actions={<Can role="admin"><button className="btn primary" onClick={() => setImp(true)}>Import seed file</button></Can>} />
       <div className="card flush">
         <div className="card-h">
-          <div className="tabs" style={{ margin: 0, border: 0 }}>{["all", "unassigned", "assigned"].map((s) => <button key={s} className={state === s ? "on" : ""} onClick={() => setState(s)}>{s}</button>)}</div>
+          <div className="tabs" style={{ margin: 0, border: 0 }}>{["all", "unassigned", "assigned"].map((s) => <button key={s} className={state === s ? "on" : ""} onClick={() => { setState(s); sel.clear(); }}>{s}</button>)}</div>
           <input placeholder="Serial…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 220 }} />
         </div>
-        {list.data?.length === 0 ? <Empty icon="token" title="No hardware tokens">Import a seed file or add tokens one at a time.</Empty> : (
-          <table className="t">
-            <thead><tr><th>Serial</th><th>Model</th><th>Type</th><th>Assigned to</th><th>Last used</th><th /></tr></thead>
-            <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((t) => (
-              <tr key={t.id}>
-                <td className="mono">{t.serial}</td><td>{t.model || "—"}</td>
-                <td className="small">{t.period ? `TOTP ${t.period}s` : "HOTP"} · {t.digits} digits</td>
+        {isAdmin && <BulkBar s={sel} noun="token"><button className="btn sm danger" onClick={bulkDelete}>Delete</button></BulkBar>}
+        {list.data?.length === 0 ? <Empty icon="token" title={q || state !== "all" ? "No tokens match" : "No hardware tokens"}>{q || state !== "all" ? "Try another serial or tab." : "Import a seed file from your token vendor to add tokens."}</Empty> : (
+          <div className="t-scroll"><table className="t">
+            <thead><tr>{isAdmin && <CheckAll s={sel} ids={free} />}{th("Serial", "serial")}{th("Model", "model", { className: "hide-sm" })}{th("Type", "type", { className: "hide-sm" })}{th("Assigned to", "username")}{th("Last used", "last_used_at", { desc: true, className: "hide-sm" })}<th /></tr></thead>
+            <tbody>{!rows && <SkeletonRows cols={isAdmin ? 7 : 6} />}{rows?.map((t) => (
+              <tr key={t.id} className={sel.sel.has(t.id) ? "sel" : ""}>
+                {isAdmin && (t.username ? <td className="t-check" /> : <CheckOne s={sel} id={t.id} label={t.serial} />)}
+                <td className="mono">{t.serial}</td><td className="hide-sm">{t.model || "—"}</td>
+                <td className="small hide-sm">{t.period ? `TOTP ${t.period}s` : "HOTP"} · {t.digits} digits</td>
                 <td>{t.username ? <a href={`/admin/users/${t.user_id}`}>{t.username}</a> : <Badge kind="ok">in stock</Badge>}</td>
-                <td className="small muted">{ago(t.last_used_at)}</td>
+                <td className="small muted hide-sm">{ago(t.last_used_at)}</td>
                 <td style={{ textAlign: "right" }}>{!t.username && <Can role="admin"><button className="btn sm danger" onClick={async () => { if (await confirm({ title: `Delete token ${t.serial}?`, body: "It is removed from inventory.", confirm: "Delete", danger: true })) { await api(`/api/admin/tokens/${t.id}`, { realm: "staff", method: "DELETE" }); toast("Deleted"); list.reload(); } }}>Delete</button></Can>}</td>
               </tr>
             ))}</tbody>
-          </table>
+          </table></div>
         )}
       </div>
       {imp && <ImportModal psk title="Import token seeds" path="/api/admin/tokens/import" onClose={() => { setImp(false); list.reload(); }}
@@ -429,8 +482,23 @@ function Audit() {
   const [sp] = useSearchParams();
   const [f, setF] = useState({ q: "", category: "", result: "", username: sp.get("username") || "", days: 7 });
   const [page, setPage] = useState(0);
+  const toast = useToast();
+  const [sort, setSortState] = useState<Sort>({ k: "ts", dir: "desc" });
+  const sel = useSelection();
   const qs = `q=${encodeURIComponent(f.q)}&category=${f.category}&result=${f.result}&username=${encodeURIComponent(f.username)}&days=${f.days}`;
-  const res = useLoad(() => api(`/api/admin/audit?${qs}&offset=${page * 100}&limit=100`, { realm: "staff" }), [qs, page]);
+  const res = useLoad(() => api(`/api/admin/audit?${qs}&sort=${sort.k}&dir=${sort.dir}&offset=${page * 100}&limit=100`, { realm: "staff" }), [qs, page, sort.k, sort.dir]);
+  const setSort = (x: Sort) => { setSortState(x); setPage(0); };
+  const th = (label: string, k: string, extra: { desc?: boolean; className?: string } = {}) => <SortTh label={label} k={k} sort={sort} onSort={setSort} {...extra} />;
+  const items: any[] = res.data?.items || [];
+  function exportSelected() {
+    const cols = ["ts", "category", "action", "result", "actor_type", "actor", "username", "method", "source_ip", "client", "detail"];
+    const esc = (v: unknown) => { const x = v == null ? "" : String(v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+    const rows = items.filter((e) => sel.sel.has(e.id));
+    const blob = new Blob([[cols.join(","), ...rows.map((e) => cols.map((c) => esc(e[c])).join(","))].join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "openmfa-audit-selected.csv"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   return (
     <>
       <PageHead title="Audit log" sub="Every authentication, self-service change, help desk action and admin change." actions={<button className="btn" onClick={() => download(`/api/admin/audit/export.csv?${qs}`, "openmfa-audit.csv")}><Icon n="download" size={16} />Export CSV</button>} />
@@ -447,19 +515,24 @@ function Audit() {
       </div>
       <div className="card flush">
         <div className="card-h"><span className="small muted">{res.data?.total ?? 0} events</span><div className="row"><button className="btn sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Prev</button><button className="btn sm" disabled={(res.data?.items.length || 0) < 100} onClick={() => setPage(page + 1)}>Next</button></div></div>
-        <table className="t">
-          <thead><tr><th>Time</th><th>Event</th><th>User</th><th>Actor</th><th>Source</th><th>Detail</th></tr></thead>
-          <tbody>{!res.data && <SkeletonRows cols={7} />}{res.data?.items.map((e: any) => (
-            <tr key={e.id}>
+        <BulkBar s={sel} noun="event">
+          <button className="btn sm" onClick={exportSelected}><Icon n="download" size={14} />Export selected</button>
+          <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(items.filter((e) => sel.sel.has(e.id)).map((e) => `${e.ts}\t${e.action}\t${e.result}\t${e.username}\t${e.actor}\t${e.source_ip}\t${e.detail}`).join("\n")); toast("Copied"); }}>Copy</button>
+        </BulkBar>
+        {res.data && items.length === 0 ? <Empty icon="log" title="No events match">Widen the period or clear the filters.</Empty> : <div className="t-scroll"><table className="t">
+          <thead><tr><CheckAll s={sel} ids={items.map((e) => e.id)} />{th("Time", "ts", { desc: true })}{th("Event", "action")}{th("User", "username")}{th("Actor", "actor", { className: "hide-sm" })}{th("Source", "source_ip", { className: "hide-sm" })}<th className="hide-sm">Detail</th></tr></thead>
+          <tbody>{!res.data && <SkeletonRows cols={7} />}{items.map((e: any) => (
+            <tr key={e.id} className={sel.sel.has(e.id) ? "sel" : ""}>
+              <CheckOne s={sel} id={e.id} label={e.action} />
               <td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDate(e.ts)}</td>
               <td><Status s={e.result} /> <b className="small">{e.action.replace(/_/g, " ")}</b>{e.method && <div className="small muted">{METHOD_LABEL[e.method] || e.method}</div>}</td>
               <td className="small">{e.username}</td>
-              <td className="small">{e.actor}<div className="faint">{e.actor_type}</div></td>
-              <td className="small mono">{e.source_ip}<div className="faint">{e.client}</div></td>
-              <td className="small muted" style={{ maxWidth: 300 }}>{e.detail}</td>
+              <td className="small hide-sm">{e.actor}<div className="faint">{e.actor_type}</div></td>
+              <td className="small mono hide-sm">{e.source_ip}<div className="faint">{e.client}</div></td>
+              <td className="small muted hide-sm" style={{ maxWidth: 300 }}>{e.detail}</td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>}
       </div>
     </>
   );
@@ -479,7 +552,7 @@ function StaffAccounts() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>Name</th><th>Role</th><th>MFA</th><th>Last sign-in</th><th>Status</th><th /></tr></thead>
-          <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((s) => (
+          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.map((s) => (
             <tr key={s.id}>
               <td><b>{s.display_name || s.username}</b><div className="small muted">{s.username} {s.email && `· ${s.email}`}</div></td>
               <td><Badge kind="info">{s.role}</Badge></td>
@@ -526,7 +599,7 @@ function ApiKeys() {
       <div className="card flush">
         <table className="t">
           <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Created</th><th>Last used</th><th /></tr></thead>
-          <tbody>{!list.data && <SkeletonRows cols={7} />}{list.data?.map((k) => (
+          <tbody>{!list.data && <SkeletonRows cols={6} />}{list.data?.map((k) => (
             <tr key={k.id}>
               <td><b>{k.name}</b> {k.revoked && <Badge kind="bad">revoked</Badge>}</td><td className="mono">{k.prefix}…</td><td>{k.scopes.join(", ")}</td>
               <td className="small">{fmtDate(k.created_at)}<div className="faint">{k.created_by}</div></td><td className="small muted">{ago(k.last_used_at)}</td>
