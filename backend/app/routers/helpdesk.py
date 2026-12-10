@@ -13,6 +13,7 @@ from ..deps import client_ip, staff_user
 from ..security import lookup_hash, numeric_code, random_token
 from ..services import audit, authflow, providers
 from ..services import credentials as cs
+from ..services import oidc as oidc_svc
 from ..services.otp import resync, verify_any
 
 router = APIRouter(prefix="/api/helpdesk", tags=["helpdesk"])
@@ -364,6 +365,7 @@ def bulk_reset_mfa(body: ResetIn, request: Request, db: Session = Depends(get_db
             cs.remove(db, u, c)
         for t in db.scalars(select(m.TempCode).where(m.TempCode.user_id == u.id)):
             db.delete(t)
+        oidc_svc.revoke_user(db, u.id)
         _log(db, s, request, "mfa_reset", u, f"{len(creds)} sign-in method(s) removed")
         done += 1
     db.commit()

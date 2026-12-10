@@ -144,6 +144,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             </ul>
             <p className="small muted" style={{ marginTop: 10 }}>Don't recognize something? Remove the method and contact the help desk.</p>
           </div>
+          <ConnectedApps />
           <div className="card stack">
             <h2>Lost or replaced your phone?</h2>
             <p className="muted">Turn off the authenticator app and push methods on your old phone right away. Your other methods keep working.</p>
@@ -223,5 +224,33 @@ function Rename({ cred, onClose }: { cred: any; onClose: () => void }) {
     </>}>
       <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
     </Modal>
+  );
+}
+
+/** Apps that keep the user signed in or that the user has approved. Disconnecting signs the user out of that app. */
+function ConnectedApps() {
+  const apps = useLoad(() => api<{ apps: { client_id: string; name: string; signed_in: boolean; approved_at: string | null }[] }>("/api/portal/apps", { realm: "user" }).then((r) => r.apps));
+  const confirm = useConfirm();
+  const toast = useToast();
+  if (!apps.data?.length) return null;
+  async function disconnect(a: { client_id: string; name: string }) {
+    if (!(await confirm({ title: `Disconnect ${a.name}?`, body: `You'll be signed out of ${a.name} and asked to sign in again next time.`, confirm: "Disconnect", danger: true }))) return;
+    await api(`/api/portal/apps/${encodeURIComponent(a.client_id)}`, { realm: "user", method: "DELETE" });
+    toast(`${a.name} disconnected`);
+    apps.reload();
+  }
+  return (
+    <div className="card stack">
+      <h2>Connected apps</h2>
+      <ul className="list">
+        {apps.data.map((a) => (
+          <li key={a.client_id} className="spread">
+            <div><b>{a.name}</b> {a.signed_in && <Badge kind="ok">stays signed in</Badge>}
+              {a.approved_at && <div className="small faint">Approved {fmtDate(a.approved_at)}</div>}</div>
+            <button className="btn sm" onClick={() => disconnect(a)}>Disconnect</button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

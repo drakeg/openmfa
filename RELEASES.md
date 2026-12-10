@@ -1,5 +1,12 @@
 # Releases
 
+## Unreleased — Sprint 5
+- OpenID Connect apps can keep users signed in: rotating refresh tokens (`offline_access`), per-app lifetime, automatic revocation of the whole session if an old token is reused
+- Sign-out from apps (RP-initiated logout) with registered return addresses, and a token revocation endpoint
+- Optional consent screen per app, remembered per user
+- Self-service portal: **Connected apps** list with Disconnect
+- Resetting a user's MFA also signs them out of apps that keep them signed in
+
 ## Unreleased — Sprint 4
 - Single sign-on for web apps with OpenID Connect: discovery, JWKS, authorization code with PKCE, userinfo
 - MFA at every app sign-in; per-app access by group; admin console page to add apps and rotate secrets

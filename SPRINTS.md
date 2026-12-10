@@ -64,3 +64,13 @@ Help desk and operations
 - ✅ Portal: clearer authenticator actions — "Replace phone" (new secret, old codes stop working at once) vs "Add another device" (enroll a second authenticator), each saying what happens
 
 Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+
+## Sprint 5 — OIDC sessions (in progress)
+- ✅ Rotating refresh tokens for `offline_access` with reuse detection, per-app lifetime; refresh re-checks status, lock and group
+- ✅ RP-initiated logout (`end_session_endpoint`) with registered return addresses; RFC 7009 revocation endpoint
+- ✅ Per-app consent screen, remembered per user; portal **Connected apps** with Disconnect
+- ✅ Bulk MFA reset and app changes revoke refresh tokens; expired ones cleaned up
+
+Verified: 63 API tests (8 new), migration 0007 up/down on SQLite, UI build
+
+Next: SAML single logout / signed AuthnRequests (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
