@@ -71,6 +71,8 @@ Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, G
 - ✅ Per-app consent screen, remembered per user; portal **Connected apps** with Disconnect
 - ✅ Bulk MFA reset and app changes revoke refresh tokens; expired ones cleaned up
 
-Verified: 63 API tests (8 new), migration 0007 up/down on SQLite, UI build
+- ✅ SAML signed AuthnRequests (Redirect and POST), optional "require signed"; single logout with signed LogoutResponse (Redirect/POST); metadata import reads certificate and SLO
 
-Next: SAML single logout / signed AuthnRequests (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+Verified: 71 API tests (16 new), migrations 0007–0008 up/down on SQLite, UI build
+
+Next: SAML encrypted assertions (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)

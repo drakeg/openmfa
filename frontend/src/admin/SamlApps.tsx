@@ -3,8 +3,8 @@ import { ago, api } from "../api";
 import { Can } from "../staff/ctx";
 import { Badge, Empty, Err, Field, Modal, SkeletonRows, useConfirm, useLoad, useToast } from "../ui";
 
-type App = { id: number; name: string; entity_id: string; acs_url: string; nameid_format: string; sign_response: boolean; group_ids: number[]; enabled: boolean; last_used_at: string | null };
-type Idp = { entity_id: string; sso_url: string; metadata_url: string; certificate: string; fingerprint: string };
+type App = { id: number; name: string; entity_id: string; acs_url: string; nameid_format: string; sign_response: boolean; group_ids: number[]; enabled: boolean; last_used_at: string | null; sp_cert: string; require_signed_requests: boolean; slo_url: string; slo_binding: string };
+type Idp = { entity_id: string; sso_url: string; slo_url: string; metadata_url: string; certificate: string; fingerprint: string };
 
 const NAMEID: Record<string, string> = { email: "Email address", username: "Username", persistent: "Persistent ID (omfa-<id>)" };
 
@@ -31,7 +31,7 @@ export default function SamlApps() {
     <>
       <div className="row" style={{ justifyContent: "space-between", margin: "28px 0 12px" }}>
         <div><h2 style={{ margin: 0 }}>SAML apps</h2><div className="small muted">For apps that support SAML 2.0 instead of OpenID Connect.</div></div>
-        <Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", entity_id: "", acs_url: "", nameid_format: "email", sign_response: true, group_ids: [], enabled: true })}>Add SAML app</button></Can>
+        <Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", entity_id: "", acs_url: "", nameid_format: "email", sign_response: true, group_ids: [], enabled: true, sp_cert: "", require_signed_requests: false, slo_url: "", slo_binding: "redirect" })}>Add SAML app</button></Can>
       </div>
       {idp && (
         <div className="card stack" style={{ marginBottom: 16 }}>
@@ -40,6 +40,7 @@ export default function SamlApps() {
             <div>Metadata URL<div className="mono">{idp.metadata_url}</div></div>
             <div>IdP entity ID / issuer<div className="mono">{idp.entity_id}</div></div>
             <div>Single sign-on URL (Redirect or POST)<div className="mono">{idp.sso_url}</div></div>
+            <div>Single logout URL (Redirect or POST)<div className="mono">{idp.slo_url}</div></div>
             <div>Certificate SHA-256 fingerprint<div className="mono" style={{ wordBreak: "break-all" }}>{idp.fingerprint}</div></div>
           </div>
           <div className="row">
@@ -87,7 +88,8 @@ function SamlModal({ app, groups, onClose }: { app: Partial<App>; groups: any[];
   }
   async function save() {
     setErr("");
-    const body = { name: v.name, entity_id: v.entity_id, acs_url: v.acs_url, nameid_format: v.nameid_format, sign_response: v.sign_response, group_ids: v.group_ids, enabled: v.enabled };
+    const body = { name: v.name, entity_id: v.entity_id, acs_url: v.acs_url, nameid_format: v.nameid_format, sign_response: v.sign_response, group_ids: v.group_ids, enabled: v.enabled,
+      sp_cert: v.sp_cert || "", require_signed_requests: !!v.require_signed_requests, slo_url: v.slo_url || "", slo_binding: v.slo_binding || "redirect" };
     try { onClose(await api(isNew ? "/api/admin/saml/apps" : `/api/admin/saml/apps/${app.id}`, { realm: "staff", method: isNew ? "POST" : "PUT", body })); } catch (e: any) { setErr(e.message); }
   }
   const toggleGroup = (id: number) => setV({ ...v, group_ids: v.group_ids?.includes(id) ? v.group_ids.filter((g) => g !== id) : [...(v.group_ids || []), id] });
@@ -108,6 +110,11 @@ function SamlModal({ app, groups, onClose }: { app: Partial<App>; groups: any[];
             {Object.entries(NAMEID).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Field>
+        <Field label="App signing certificate" hint="Optional. PEM or base64. Used to check signed sign-in and sign-out requests from the app.">
+          <textarea rows={3} className="mono" value={v.sp_cert || ""} onChange={(e) => setV({ ...v, sp_cert: e.target.value })} /></Field>
+        {!!v.sp_cert && <label className="row"><input type="checkbox" checked={!!v.require_signed_requests} onChange={(e) => setV({ ...v, require_signed_requests: e.target.checked })} /> Require signed sign-in requests</label>}
+        <Field label="Single logout URL" hint="Optional. Where OpenMFA answers the app's sign-out requests."><input value={v.slo_url || ""} onChange={(e) => setV({ ...v, slo_url: e.target.value })} /></Field>
+        {!!v.slo_url && <Field label="Single logout binding"><select value={v.slo_binding || "redirect"} onChange={(e) => setV({ ...v, slo_binding: e.target.value })}><option value="redirect">HTTP-Redirect</option><option value="post">HTTP-POST</option></select></Field>}
         <label className="row"><input type="checkbox" checked={!!v.sign_response} onChange={(e) => setV({ ...v, sign_response: e.target.checked })} /> Sign the whole response as well as the assertion (recommended)</label>
         <Field label="Who can sign in" hint="Leave all unchecked to allow every user.">
           <div className="stack">{groups.map((g) => <label key={g.id} className="row"><input type="checkbox" checked={!!v.group_ids?.includes(g.id)} onChange={() => toggleGroup(g.id)} /> {g.name}</label>)}

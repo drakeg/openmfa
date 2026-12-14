@@ -98,4 +98,6 @@ Admin console → **Apps (single sign-on)** → **Add SAML app**. Paste the app'
 Assertions are always signed (RSA-SHA256, exclusive C14N); the whole response is signed too unless you turn that off for an app.
 NameID is the user's email, username, or a persistent `omfa-<id>`. Attributes: `username`, `email`, `name`, `groups`.
 IdP-initiated sign-in: **Copy sign-in link** (`/api/saml/idp/<app id>`) for bookmarks or an app launcher. Passive requests (`IsPassive`) get a `NoPassive` response, because every sign-in asks for MFA.
-Not yet supported: encrypted assertions, signed AuthnRequests, single logout.
+Signed requests: paste the app's signing certificate (metadata import fills it in) to check signed AuthnRequests (HTTP-Redirect query signature or HTTP-POST enveloped signature, RSA-SHA256/512). Turn on **Require signed sign-in requests** to refuse unsigned ones; a bad signature is always refused.
+Single logout: give the app `OPENMFA_PUBLIC_URL/api/saml/slo` (Redirect or POST) and set its **Single logout URL** and binding. OpenMFA keeps no browser session for apps, so it records the sign-out and answers with a signed LogoutResponse. When the app has a certificate, its LogoutRequests must be signed.
+Not yet supported: encrypted assertions.

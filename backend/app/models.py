@@ -337,6 +337,10 @@ class SamlApp(Base):
     acs_url: Mapped[str] = mapped_column(String(1000))
     nameid_format: Mapped[str] = mapped_column(String(20), default="email")  # email | username | persistent
     sign_response: Mapped[bool] = mapped_column(Boolean, default=True)  # sign the whole Response as well as the Assertion
+    sp_cert: Mapped[str] = mapped_column(Text, default="")  # SP signing certificate (PEM) for signed requests / logout
+    require_signed_requests: Mapped[bool] = mapped_column(Boolean, default=False)
+    slo_url: Mapped[str] = mapped_column(String(1000), default="")  # SP SingleLogoutService
+    slo_binding: Mapped[str] = mapped_column(String(10), default="redirect")  # redirect | post
     group_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = every user may sign in
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

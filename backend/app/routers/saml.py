@@ -42,7 +42,19 @@ def autopost(acs: str, saml_response: str, relay_state: str) -> HTMLResponse:
     return HTMLResponse(body, headers={"Cache-Control": "no-store"})
 
 
-def _start(db: Session, saml_request: str, relay_state: str, deflated: bool):
+def _check_signature(app: m.SamlApp, raw: bytes, raw_query: str, deflated: bool, param: str, always: bool = False) -> str:
+    """Return an error message, or "" if the message's signature is acceptable for this app."""
+    if not app.sp_cert:
+        return ""
+    ok = svc.verify_redirect(raw_query, app.sp_cert, param) if deflated else svc.verify_post(raw, app.sp_cert)
+    if ok is False:
+        return "The request's signature is not valid for this application's certificate."
+    if ok is None and (app.require_signed_requests or always):
+        return "This application must sign its requests, but this one isn't signed."
+    return ""
+
+
+def _start(db: Session, saml_request: str, relay_state: str, deflated: bool, raw_query: str = ""):
     if not saml_request:
         raise HTTPException(400, "Missing SAMLRequest. Start the sign-in from the application.")
     try:
@@ -52,6 +64,11 @@ def _start(db: Session, saml_request: str, relay_state: str, deflated: bool):
     app = _app_by_entity(db, req["issuer"])
     if not app:
         raise HTTPException(400, "Unknown application. Check the app's single sign-on settings (entity ID).")
+    bad = _check_signature(app, req["raw"], raw_query, deflated, "SAMLRequest")
+    if bad:
+        audit.record(db, "auth", "sso_login", result="failure", actor_type="api", actor=app.name, client=app.name, method="saml", detail=bad)
+        db.commit()
+        raise HTTPException(400, bad)
     if req["acs"] and req["acs"] != app.acs_url:
         raise HTTPException(400, "The application asked to return to an address that isn't registered for it (ACS URL).")
     relay_state = relay_state[:MAX_RELAY]
@@ -62,8 +79,8 @@ def _start(db: Session, saml_request: str, relay_state: str, deflated: bool):
 
 
 @router.get("/api/saml/sso")
-def sso_redirect(SAMLRequest: str = "", RelayState: str = "", db: Session = Depends(get_db)):  # noqa: N803 - SAML parameter names
-    return _start(db, SAMLRequest, RelayState, deflated=True)
+def sso_redirect(request: Request, SAMLRequest: str = "", RelayState: str = "", db: Session = Depends(get_db)):  # noqa: N803 - SAML parameter names
+    return _start(db, SAMLRequest, RelayState, deflated=True, raw_query=request.url.query)
 
 
 @router.post("/api/saml/sso")
@@ -132,3 +149,55 @@ def complete(body: CompleteIn, request: Request, authorization: str = Header(def
     audit.record(db, "auth", "sso_login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, client=app.name, method="saml")
     db.commit()
     return {"acs": app.acs_url, "saml_response": out, "relay_state": claims.get("rs", "")}
+
+
+async def _slo(request: Request, db: Session, deflated: bool):
+    """SP-initiated single logout. OpenMFA keeps no browser session for apps (every sign-in asks for MFA),
+    so logging out means recording it and answering the app with a signed LogoutResponse."""
+    params = dict(request.query_params) if deflated else {k: str(v) for k, v in (await request.form()).items()}
+    relay = params.get("RelayState", "")[:MAX_RELAY]
+    if params.get("SAMLResponse"):  # answer to a logout we started; nothing to do
+        return RedirectResponse("/signed-out", 302)
+    try:
+        msg = svc.decode_logout(params.get("SAMLRequest", ""), deflated)
+    except svc.SamlError as e:
+        raise HTTPException(400, str(e)) from e
+    if msg["kind"] != "request":
+        return RedirectResponse("/signed-out", 302)
+    app = _app_by_entity(db, msg["issuer"])
+    if not app:
+        raise HTTPException(400, "Unknown application. Check the app's single sign-on settings (entity ID).")
+    bad = _check_signature(app, msg["raw"], request.url.query, deflated, "SAMLRequest", always=True)
+    if bad:
+        audit.record(db, "auth", "sso_logout", result="failure", actor_type="api", actor=app.name, client=app.name, method="saml", detail=bad)
+        db.commit()
+        raise HTTPException(400, bad)
+    nid = msg["nameid"]
+    user = None
+    if nid.startswith("omfa-") and nid[5:].isdigit():
+        user = db.get(m.User, int(nid[5:]))
+    elif nid:
+        user = db.scalar(select(m.User).where((m.User.username == nid) | (m.User.email == nid)))
+    audit.record(db, "auth", "sso_logout", actor_type="user", actor=user.username if user else nid[:150], username=user.username if user else "",
+                 source_ip=client_ip(request), client=app.name, method="saml")
+    if not app.slo_url:
+        db.commit()
+        return RedirectResponse("/signed-out?" + urlencode({"app": app.name}), 302)
+    el = svc.logout_response_xml(app.slo_url, msg["id"])
+    if app.slo_binding == "post":
+        out = svc.post_signed(db, el)
+        db.commit()
+        return autopost(app.slo_url, out, relay)
+    url = svc.redirect_signed(db, app.slo_url, "SAMLResponse", el, relay)
+    db.commit()
+    return RedirectResponse(url, 302)
+
+
+@router.get("/api/saml/slo")
+async def slo_redirect(request: Request, db: Session = Depends(get_db)):
+    return await _slo(request, db, deflated=True)
+
+
+@router.post("/api/saml/slo")
+async def slo_post(request: Request, db: Session = Depends(get_db)):
+    return await _slo(request, db, deflated=False)

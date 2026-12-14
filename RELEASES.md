@@ -6,6 +6,7 @@
 - Optional consent screen per app, remembered per user
 - Self-service portal: **Connected apps** list with Disconnect
 - Resetting a user's MFA also signs them out of apps that keep them signed in
+- SAML: check signed sign-in requests with the app's certificate (optionally require them); single logout over HTTP-Redirect or HTTP-POST with signed responses; metadata import reads the app's certificate and logout address
 
 ## Unreleased — Sprint 4
 - Single sign-on for web apps with OpenID Connect: discovery, JWKS, authorization code with PKCE, userinfo

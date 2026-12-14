@@ -4,7 +4,7 @@ Priority order. P1 = needed before a paying customer; P2 = parity / differentiat
 
 | # | Item | Priority | Notes |
 |---|---|---|---|
-| 8 | SAML: encrypted assertions, signed AuthnRequests, single logout | P2 | IdP core shipped in Sprint 4 |
+| 8 | SAML: encrypted assertions | P2 | Signed AuthnRequests and single logout shipped in Sprint 5 |
 | 18 | OIDC back-channel logout | P2 | Refresh tokens, RP-initiated logout, revocation and consent shipped in Sprint 5 |
 | 10 | LDAP proxy validation server | P2 | |
 | 15 | Windows logon credential provider | P3 | |

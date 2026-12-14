@@ -120,7 +120,7 @@ def test_admin_validation_and_metadata_import(client, staff_token):
           '<md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://imp.example/acs" index="0"/>'
           '</md:SPSSODescriptor></md:EntityDescriptor>')
     r = client.post("/api/admin/saml/parse-metadata", json={"xml": md}, headers=staff_token)
-    assert r.json() == {"entity_id": "https://imp.example", "acs_url": "https://imp.example/acs"}
+    assert r.json()["entity_id"] == "https://imp.example" and r.json()["acs_url"] == "https://imp.example/acs" and not r.json()["sp_cert"]
     bomb = '<!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>'
     assert client.post("/api/admin/saml/parse-metadata", json={"xml": bomb}, headers=staff_token).status_code == 400
     listing = client.get("/api/admin/saml/apps", headers=staff_token).json()

@@ -2,14 +2,16 @@
 import base64
 import zlib
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, unquote
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 from defusedxml import ElementTree as SafeET
 from lxml import etree
-from signxml import XMLSigner, methods
+from signxml import XMLSigner, XMLVerifier, methods
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -28,6 +30,8 @@ NAMEID = {
     "persistent": "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
 }
 ATTR_BASIC = "urn:oasis:names:tc:SAML:2.0:attrname-format:basic"
+SIG_ALGS = {"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256": hashes.SHA256, "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512": hashes.SHA512}
+RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 VALID_SECONDS = 300
 SKEW = 60
 
@@ -48,6 +52,14 @@ def entity_id() -> str:
 
 def sso_url() -> str:
     return base() + "/api/saml/sso"
+
+
+def slo_url() -> str:
+    return base() + "/api/saml/slo"
+
+
+def _id() -> str:
+    return "_" + random_token(16).replace("-", "a").replace("_", "b")
 
 
 def _now() -> datetime:
@@ -103,28 +115,99 @@ def metadata(db: Session) -> bytes:
     for f in NAMEID.values():
         etree.SubElement(idp, f"{{{NS_MD}}}NameIDFormat").text = f
     for b in (BIND_REDIRECT, BIND_POST):
+        idp.insert(1, E(NS_MD, "SingleLogoutService", Binding=b, Location=slo_url()))
+    for b in (BIND_REDIRECT, BIND_POST):
         idp.append(E(NS_MD, "SingleSignOnService", Binding=b, Location=sso_url()))
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 
-def decode_request(saml_request: str, deflated: bool) -> dict:
-    """Parse an AuthnRequest (HTTP-Redirect is deflated, HTTP-POST is not). Returns id, issuer, acs, passive."""
+def _decode(msg: str, deflated: bool) -> tuple[bytes, object]:
     try:
-        raw = base64.b64decode(saml_request, validate=False)
+        raw = base64.b64decode(msg, validate=False)
         if deflated:
             raw = zlib.decompress(raw, -15)
-        root = SafeET.fromstring(raw)
+        return raw, SafeET.fromstring(raw)
     except Exception as e:  # noqa: BLE001 - any decode/parse failure is a bad request
-        raise SamlError("The sign-in request from the application could not be read.") from e
+        raise SamlError("The message from the application could not be read.") from e
+
+
+def _issuer(root) -> str:
+    el = root.find(f"{{{NS_A}}}Issuer")
+    return (el.text or "").strip() if el is not None else ""
+
+
+def decode_request(saml_request: str, deflated: bool) -> dict:
+    """Parse an AuthnRequest (HTTP-Redirect is deflated, HTTP-POST is not). Returns id, issuer, acs, passive, raw, signed."""
+    raw, root = _decode(saml_request, deflated)
     if root.tag != f"{{{NS_P}}}AuthnRequest":
         raise SamlError("The application sent something other than a sign-in request.")
-    issuer = root.find(f"{{{NS_A}}}Issuer")
-    return {
-        "id": root.get("ID", ""),
-        "issuer": (issuer.text or "").strip() if issuer is not None else "",
-        "acs": root.get("AssertionConsumerServiceURL", ""),
-        "passive": root.get("IsPassive", "false").lower() == "true",
-    }
+    return {"id": root.get("ID", ""), "issuer": _issuer(root), "acs": root.get("AssertionConsumerServiceURL", ""),
+            "passive": root.get("IsPassive", "false").lower() == "true", "raw": raw,
+            "signed": root.find(f"{{{NS_DS}}}Signature") is not None}
+
+
+def decode_logout(msg: str, deflated: bool) -> dict:
+    """Parse a LogoutRequest or LogoutResponse."""
+    raw, root = _decode(msg, deflated)
+    kind = {f"{{{NS_P}}}LogoutRequest": "request", f"{{{NS_P}}}LogoutResponse": "response"}.get(root.tag)
+    if not kind:
+        raise SamlError("The application sent something other than a sign-out message.")
+    nid = root.find(f"{{{NS_A}}}NameID")
+    return {"kind": kind, "id": root.get("ID", ""), "issuer": _issuer(root), "nameid": (nid.text or "").strip() if nid is not None else "",
+            "raw": raw, "signed": root.find(f"{{{NS_DS}}}Signature") is not None}
+
+
+def normalize_cert(text: str) -> str:
+    """Accept a PEM certificate or bare base64 DER; return PEM. Empty stays empty."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if "BEGIN CERTIFICATE" not in t:
+        t = "-----BEGIN CERTIFICATE-----\n" + "\n".join("".join(t.split())[i:i + 64] for i in range(0, len("".join(t.split())), 64)) + "\n-----END CERTIFICATE-----\n"
+    try:
+        cert = x509.load_pem_x509_certificate(t.encode())
+    except ValueError as e:
+        raise SamlError("The app's signing certificate could not be read. Paste it as PEM or base64.") from e
+    if not isinstance(cert.public_key(), rsa.RSAPublicKey):
+        raise SamlError("Only RSA signing certificates are supported.")
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def _raw_params(raw_query: str) -> dict:
+    out = {}
+    for part in raw_query.split("&"):
+        k, _, v = part.partition("=")
+        out.setdefault(k, v)
+    return out
+
+
+def verify_redirect(raw_query: str, cert_pem: str, param: str) -> bool | None:
+    """HTTP-Redirect binding signature over the URL-encoded query as sent. None = unsigned."""
+    p = _raw_params(raw_query)
+    if "Signature" not in p:
+        return None
+    alg = SIG_ALGS.get(unquote(p.get("SigAlg", "")))
+    if not alg or param not in p:
+        return False
+    signed = f"{param}={p[param]}" + (f"&RelayState={p['RelayState']}" if "RelayState" in p else "") + f"&SigAlg={p['SigAlg']}"
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem.encode())
+        cert.public_key().verify(base64.b64decode(unquote(p["Signature"])), signed.encode(), padding.PKCS1v15(), alg())
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+def verify_post(raw: bytes, cert_pem: str) -> bool | None:
+    """HTTP-POST binding: enveloped XML signature over the whole message. None = unsigned."""
+    root = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
+    if root.find(f"{{{NS_DS}}}Signature") is None:
+        return None
+    try:
+        res = XMLVerifier().verify(raw, x509_cert=cert_pem)
+    except Exception:  # noqa: BLE001 - any verification failure
+        return False
+    return res.signed_xml is not None and res.signed_xml.tag == root.tag and res.signed_xml.get("ID") == root.get("ID")
 
 
 def parse_sp_metadata(xml: str) -> dict:
@@ -142,7 +225,19 @@ def parse_sp_metadata(xml: str) -> dict:
             acs = el.get("Location", "")
     if not acs:
         raise SamlError("The metadata has no HTTP-POST AssertionConsumerService.")
-    return {"entity_id": ent.get("entityID"), "acs_url": acs}
+    sp = ent.find(f"{{{NS_MD}}}SPSSODescriptor")
+    cert = ""
+    for kd in ent.iter(f"{{{NS_MD}}}KeyDescriptor"):
+        x = kd.find(f".//{{{NS_DS}}}X509Certificate")
+        if x is not None and kd.get("use", "signing") == "signing" and x.text:
+            cert = normalize_cert(x.text)
+            break
+    slo, binding = "", "redirect"
+    for el in ent.iter(f"{{{NS_MD}}}SingleLogoutService"):
+        if el.get("Binding") == BIND_REDIRECT or (not slo and el.get("Binding") == BIND_POST):
+            slo, binding = el.get("Location", ""), "redirect" if el.get("Binding") == BIND_REDIRECT else "post"
+    return {"entity_id": ent.get("entityID"), "acs_url": acs, "sp_cert": cert, "slo_url": slo, "slo_binding": binding,
+            "require_signed_requests": bool(cert) and sp is not None and sp.get("AuthnRequestsSigned", "false").lower() == "true"}
 
 
 def _sign(el: etree._Element, key: bytes, cert: bytes) -> etree._Element:
@@ -214,3 +309,29 @@ def error_response(acs: str, in_response_to: str, status: str) -> str:
     sc = etree.SubElement(etree.SubElement(resp, f"{{{NS_P}}}Status"), f"{{{NS_P}}}StatusCode", Value="urn:oasis:names:tc:SAML:2.0:status:Responder")
     etree.SubElement(sc, f"{{{NS_P}}}StatusCode", Value=f"urn:oasis:names:tc:SAML:2.0:status:{status}")
     return base64.b64encode(etree.tostring(resp)).decode()
+
+
+def logout_response_xml(destination: str, in_response_to: str, status: str = "Success") -> etree._Element:
+    resp = etree.Element(f"{{{NS_P}}}LogoutResponse", ID=_id(), Version="2.0", IssueInstant=_ts(_now()), Destination=destination,
+                         InResponseTo=in_response_to, nsmap={"samlp": NS_P, "saml": NS_A})
+    etree.SubElement(resp, f"{{{NS_A}}}Issuer").text = entity_id()
+    etree.SubElement(etree.SubElement(resp, f"{{{NS_P}}}Status"), f"{{{NS_P}}}StatusCode", Value=f"urn:oasis:names:tc:SAML:2.0:status:{status}")
+    return resp
+
+
+def post_signed(db: Session, el: etree._Element) -> str:
+    """Sign for the HTTP-POST binding (enveloped) and base64-encode."""
+    key, cert = keypair(db)
+    _placeholder(el)
+    return base64.b64encode(etree.tostring(_sign(el, key, cert))).decode()
+
+
+def redirect_signed(db: Session, location: str, param: str, el: etree._Element, relay_state: str = "") -> str:
+    """Build an HTTP-Redirect binding URL with a query-string signature (RSA-SHA256)."""
+    key, _ = keypair(db)
+    c = zlib.compressobj(wbits=-15)
+    msg = base64.b64encode(c.compress(etree.tostring(el)) + c.flush()).decode()
+    q = f"{param}={quote(msg, safe='')}" + (f"&RelayState={quote(relay_state, safe='')}" if relay_state else "") + f"&SigAlg={quote(RSA_SHA256, safe='')}"
+    pk = serialization.load_pem_private_key(key, None)
+    sig = base64.b64encode(pk.sign(q.encode(), padding.PKCS1v15(), hashes.SHA256())).decode()
+    return location + ("&" if "?" in location else "?") + q + "&Signature=" + quote(sig, safe="")

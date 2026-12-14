@@ -695,6 +695,10 @@ class SamlAppIn(BaseModel):
     sign_response: bool = True
     group_ids: list[int] = []
     enabled: bool = True
+    sp_cert: str = ""
+    require_signed_requests: bool = False
+    slo_url: str = ""
+    slo_binding: str = "redirect"
 
 
 class SamlMetadataIn(BaseModel):
@@ -704,7 +708,8 @@ class SamlMetadataIn(BaseModel):
 def _saml_dict(a: m.SamlApp) -> dict:
     return {"id": a.id, "name": a.name, "entity_id": a.entity_id, "acs_url": a.acs_url, "nameid_format": a.nameid_format,
             "sign_response": a.sign_response, "group_ids": a.group_ids, "enabled": a.enabled, "created_at": a.created_at,
-            "last_used_at": a.last_used_at}
+            "last_used_at": a.last_used_at, "sp_cert": a.sp_cert, "require_signed_requests": a.require_signed_requests,
+            "slo_url": a.slo_url, "slo_binding": a.slo_binding}
 
 
 def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
@@ -720,12 +725,25 @@ def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
         raise HTTPException(409, f"{other.name} already uses that entity ID")
     a.name, a.entity_id, a.acs_url = body.name.strip() or a.name or "App", ent, acs
     a.nameid_format, a.sign_response, a.group_ids, a.enabled = body.nameid_format, body.sign_response, body.group_ids, body.enabled
+    from ..services import saml
+    try:
+        a.sp_cert = saml.normalize_cert(body.sp_cert)
+    except saml.SamlError as e:
+        raise HTTPException(400, str(e)) from e
+    if body.require_signed_requests and not a.sp_cert:
+        raise HTTPException(400, "Add the app's signing certificate to require signed requests")
+    slo = body.slo_url.strip()
+    if slo and not (slo.startswith("https://") or slo.startswith("http://localhost") or slo.startswith("http://127.0.0.1")):
+        raise HTTPException(400, "Single logout URL must use https (or http://localhost for testing)")
+    if body.slo_binding not in ("redirect", "post"):
+        raise HTTPException(400, "Single logout binding must be redirect or post")
+    a.require_signed_requests, a.slo_url, a.slo_binding = body.require_signed_requests, slo, body.slo_binding
 
 
 @router.get("/saml/apps")
 def list_saml(db: Session = Depends(get_db), s=Depends(reader)):
     from ..services import saml
-    idp = {"entity_id": saml.entity_id(), "sso_url": saml.sso_url(), "metadata_url": saml.entity_id(),
+    idp = {"entity_id": saml.entity_id(), "sso_url": saml.sso_url(), "slo_url": saml.slo_url(), "metadata_url": saml.entity_id(),
            "certificate": saml.cert_b64(db), "fingerprint": saml.fingerprint(db)}
     db.commit()
     return {"idp": idp, "apps": [_saml_dict(a) for a in db.scalars(select(m.SamlApp).order_by(m.SamlApp.name))]}
