@@ -79,6 +79,14 @@ In the app, use:
 Every app sign-in asks for the password and MFA (a remembered device counts, per policy). Restrict an app to groups to control who can use it.
 `OPENMFA_PUBLIC_URL` must be the exact external URL, because it is the token issuer. The signing key is created on first use and stored encrypted.
 
+Per-app options:
+
+- **Keep users signed in**: the app may request `offline_access` and gets a refresh token (lifetime 1–365 days, default 30). Refresh tokens rotate on every use; if an old one is presented again, the whole session is revoked and an `sso_refresh_reuse` audit event is written. Refresh stops working when the user is disabled or locked, leaves the app's groups, has MFA reset, disconnects the app in the portal, or the option is turned off.
+- **Sign-out return addresses**: for RP-initiated logout at `/api/oidc/logout` (`id_token_hint`, `post_logout_redirect_uri`, `state`). Logout ends the app's refresh tokens for that user. Unregistered return addresses go to OpenMFA's own signed-out page.
+- **Ask users to approve**: shows a consent screen listing the requested information; approval is remembered until the user disconnects the app.
+
+Apps can revoke refresh tokens at `/api/oidc/revoke` (RFC 7009). Users see and disconnect apps under **Connected apps** in the self-service portal.
+
 ## Single sign-on (SAML 2.0)
 
 Admin console → **Apps (single sign-on)** → **Add SAML app**. Paste the app's SP metadata to fill in the entity ID and ACS URL, or type them. Then give the app:

@@ -600,16 +600,29 @@ class OidcClientIn(BaseModel):
     public: bool = False
     group_ids: list[int] = []
     enabled: bool = True
+    post_logout_uris: list[str] = []
+    allow_refresh: bool = False
+    refresh_days: int = 30
+    require_consent: bool = False
 
 
 def _oidc_dict(c: m.OidcClient) -> dict:
     return {"id": c.id, "name": c.name, "client_id": c.client_id, "public": c.public, "redirect_uris": c.redirect_uris,
-            "group_ids": c.group_ids, "enabled": c.enabled, "created_at": c.created_at, "last_used_at": c.last_used_at}
+            "group_ids": c.group_ids, "enabled": c.enabled, "created_at": c.created_at, "last_used_at": c.last_used_at,
+            "post_logout_uris": c.post_logout_uris or [], "allow_refresh": c.allow_refresh, "refresh_days": c.refresh_days,
+            "require_consent": c.require_consent}
 
 
-def _check_uris(uris: list[str]) -> list[str]:
+def _oidc_opts(c: m.OidcClient, body: "OidcClientIn") -> None:
+    c.post_logout_uris = _check_uris(body.post_logout_uris, required=False)
+    if not 1 <= body.refresh_days <= 365:
+        raise HTTPException(400, "Refresh token lifetime must be 1–365 days")
+    c.allow_refresh, c.refresh_days, c.require_consent = body.allow_refresh, body.refresh_days, body.require_consent
+
+
+def _check_uris(uris: list[str], required: bool = True) -> list[str]:
     out = [u.strip() for u in uris if u.strip()]
-    if not out:
+    if not out and required:
         raise HTTPException(400, "Add at least one redirect URI")
     for u in out:
         if not (u.startswith("https://") or u.startswith("http://localhost") or u.startswith("http://127.0.0.1")) or "#" in u:
@@ -629,6 +642,7 @@ def create_oidc(body: OidcClientIn, request: Request, db: Session = Depends(get_
     c = m.OidcClient(name=body.name.strip() or "App", client_id="omfa-" + random_token(12).lower().replace("_", "").replace("-", "")[:16],
                      secret_hash=lookup_hash(secret) if secret else "", public=body.public, redirect_uris=_check_uris(body.redirect_uris),
                      group_ids=body.group_ids, enabled=body.enabled)
+    _oidc_opts(c, body)
     db.add(c)
     _log(db, s, request, "sso_app_created", c.name)
     db.commit()
@@ -639,6 +653,9 @@ def create_oidc(body: OidcClientIn, request: Request, db: Session = Depends(get_
 def update_oidc(cid: int, body: OidcClientIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     c = db.get(m.OidcClient, cid) or _404()
     c.name, c.redirect_uris, c.group_ids, c.enabled = body.name.strip() or c.name, _check_uris(body.redirect_uris), body.group_ids, body.enabled
+    _oidc_opts(c, body)
+    if not c.allow_refresh or not c.enabled:
+        db.execute(m.OidcRefreshToken.__table__.update().where(m.OidcRefreshToken.client_id == c.client_id).values(revoked=True))
     _log(db, s, request, "sso_app_updated", c.name)
     db.commit()
     return _oidc_dict(c)
@@ -660,6 +677,8 @@ def rotate_oidc_secret(cid: int, request: Request, db: Session = Depends(get_db)
 def delete_oidc(cid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     c = db.get(m.OidcClient, cid) or _404()
     db.execute(m.OidcCode.__table__.delete().where(m.OidcCode.client_id == c.client_id))
+    db.execute(m.OidcRefreshToken.__table__.delete().where(m.OidcRefreshToken.client_id == c.client_id))
+    db.execute(m.OidcConsent.__table__.delete().where(m.OidcConsent.client_id == c.client_id))
     db.delete(c)
     _log(db, s, request, "sso_app_deleted", c.name)
     db.commit()

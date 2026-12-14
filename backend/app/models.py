@@ -280,8 +280,37 @@ class OidcClient(Base):
     redirect_uris: Mapped[list] = mapped_column(JSON, default=list)
     group_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = every user may sign in
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    post_logout_uris: Mapped[list] = mapped_column(JSON, default=list)
+    allow_refresh: Mapped[bool] = mapped_column(Boolean, default=False)  # issue refresh tokens for the offline_access scope
+    refresh_days: Mapped[int] = mapped_column(Integer, default=30)
+    require_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class OidcRefreshToken(Base):
+    """Rotating refresh token. Reusing a rotated token revokes the whole family."""
+    __tablename__ = "oidc_refresh_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    family: Mapped[str] = mapped_column(String(64), index=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    scope: Mapped[str] = mapped_column(String(500), default="openid")
+    auth_time: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    rotated: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class OidcConsent(Base):
+    __tablename__ = "oidc_consents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[str] = mapped_column(String(64))
+    scopes: Mapped[list] = mapped_column(JSON, default=list)
+    granted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class OidcCode(Base):

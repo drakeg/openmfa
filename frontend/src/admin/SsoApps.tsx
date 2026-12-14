@@ -5,7 +5,7 @@ import { PageHead } from "../staff/Shell";
 import { Badge, Empty, Err, Field, Modal, SkeletonRows, useConfirm, useLoad, useToast } from "../ui";
 import SamlApps from "./SamlApps";
 
-type App = { id: number; name: string; client_id: string; public: boolean; redirect_uris: string[]; group_ids: number[]; enabled: boolean; last_used_at: string | null };
+type App = { id: number; name: string; client_id: string; public: boolean; redirect_uris: string[]; group_ids: number[]; enabled: boolean; last_used_at: string | null; post_logout_uris: string[]; allow_refresh: boolean; refresh_days: number; require_consent: boolean };
 
 export default function SsoApps() {
   const list = useLoad(() => api<{ issuer: string; apps: App[] }>("/api/admin/sso/apps", { realm: "staff" }));
@@ -31,7 +31,7 @@ export default function SsoApps() {
   return (
     <>
       <PageHead title="Apps (single sign-on)" sub="Let users sign in to web apps with their OpenMFA account and MFA, using OpenID Connect or SAML 2.0."
-        actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", redirect_uris: [], group_ids: [], public: false, enabled: true })}>Add app</button></Can>} />
+        actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", redirect_uris: [], group_ids: [], public: false, enabled: true, post_logout_uris: [], allow_refresh: false, refresh_days: 30, require_consent: false })}>Add app</button></Can>} />
       <div className="card stack" style={{ marginBottom: 16 }}>
         <b>Settings to enter in the app</b>
         <div className="grid small" style={{ gridTemplateColumns: "1fr 1fr" }}>
@@ -74,12 +74,13 @@ export default function SsoApps() {
 }
 
 function AppModal({ app, groups, onClose }: { app: Partial<App>; groups: any[]; onClose: (r: any) => void }) {
-  const [v, setV] = useState({ ...app, uris: (app.redirect_uris || []).join("\n") });
+  const [v, setV] = useState({ ...app, uris: (app.redirect_uris || []).join("\n"), logout: (app.post_logout_uris || []).join("\n") });
   const [err, setErr] = useState("");
   const isNew = !app.id;
   async function save() {
     setErr("");
-    const body = { name: v.name, redirect_uris: v.uris.split(/\s+/).filter(Boolean), public: v.public, group_ids: v.group_ids, enabled: v.enabled };
+    const body = { name: v.name, redirect_uris: v.uris.split(/\s+/).filter(Boolean), public: v.public, group_ids: v.group_ids, enabled: v.enabled,
+      post_logout_uris: v.logout.split(/\s+/).filter(Boolean), allow_refresh: !!v.allow_refresh, refresh_days: Number(v.refresh_days) || 30, require_consent: !!v.require_consent };
     try { onClose(await api(isNew ? "/api/admin/sso/apps" : `/api/admin/sso/apps/${app.id}`, { realm: "staff", method: isNew ? "POST" : "PUT", body })); } catch (e: any) { setErr(e.message); }
   }
   const toggleGroup = (id: number) => setV({ ...v, group_ids: v.group_ids?.includes(id) ? v.group_ids.filter((g) => g !== id) : [...(v.group_ids || []), id] });
@@ -95,6 +96,10 @@ function AppModal({ app, groups, onClose }: { app: Partial<App>; groups: any[]; 
           <div className="stack">{groups.map((g) => <label key={g.id} className="row"><input type="checkbox" checked={!!v.group_ids?.includes(g.id)} onChange={() => toggleGroup(g.id)} /> {g.name}</label>)}
             {groups.length === 0 && <span className="small muted">No groups yet. Every user can sign in.</span>}</div>
         </Field>
+        <Field label="Sign-out return addresses" hint="Optional, one per line. Where the app may send users after signing out."><textarea rows={2} value={v.logout} onChange={(e) => setV({ ...v, logout: e.target.value })} /></Field>
+        <label className="row"><input type="checkbox" checked={!!v.allow_refresh} onChange={(e) => setV({ ...v, allow_refresh: e.target.checked })} /> Keep users signed in (refresh tokens for the offline_access scope)</label>
+        {v.allow_refresh && <Field label="Stay signed in for (days)" hint="1–365. Users must sign in with MFA again after this."><input type="number" min={1} max={365} value={v.refresh_days ?? 30} onChange={(e) => setV({ ...v, refresh_days: Number(e.target.value) })} /></Field>}
+        <label className="row"><input type="checkbox" checked={!!v.require_consent} onChange={(e) => setV({ ...v, require_consent: e.target.checked })} /> Ask users to approve the information shared with this app</label>
         <label className="row"><input type="checkbox" checked={!!v.enabled} onChange={(e) => setV({ ...v, enabled: e.target.checked })} /> Enabled</label>
       </div>
     </Modal>
