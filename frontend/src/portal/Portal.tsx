@@ -229,10 +229,19 @@ function Rename({ cred, onClose }: { cred: any; onClose: () => void }) {
 
 /** Apps that keep the user signed in or that the user has approved. Disconnecting signs the user out of that app. */
 function ConnectedApps() {
-  const apps = useLoad(() => api<{ apps: { client_id: string; name: string; signed_in: boolean; approved_at: string | null }[] }>("/api/portal/apps", { realm: "user" }).then((r) => r.apps));
+  const apps = useLoad(() => api<{ apps: { client_id: string; name: string; signed_in: boolean; approved_at: string | null }[]; saml: { app_id: number; name: string; signed_in_at: string }[] }>("/api/portal/apps", { realm: "user" }));
   const confirm = useConfirm();
   const toast = useToast();
-  if (!apps.data?.length) return null;
+  const oidc = apps.data?.apps || [];
+  const saml = apps.data?.saml || [];
+  if (!oidc.length && !saml.length) return null;
+  async function signOutAll() {
+    if (!(await confirm({ title: "Sign out of all apps?", body: "You'll be signed out of every app you signed in to with single sign-on (SAML). Your browser will visit each app briefly.", confirm: "Sign out", danger: true }))) return;
+    try {
+      const r = await api<{ next: string }>("/api/saml/logout", { realm: "user", method: "POST" });
+      location.assign(r.next);
+    } catch (e: any) { toast(e.message); }
+  }
   async function disconnect(a: { client_id: string; name: string }) {
     if (!(await confirm({ title: `Disconnect ${a.name}?`, body: `You'll be signed out of ${a.name} and asked to sign in again next time.`, confirm: "Disconnect", danger: true }))) return;
     await api(`/api/portal/apps/${encodeURIComponent(a.client_id)}`, { realm: "user", method: "DELETE" });
@@ -243,7 +252,12 @@ function ConnectedApps() {
     <div className="card stack">
       <h2>Connected apps</h2>
       <ul className="list">
-        {apps.data.map((a) => (
+        {saml.map((a) => (
+          <li key={`saml-${a.app_id}`} className="spread">
+            <div><b>{a.name}</b> <Badge kind="ok">signed in</Badge><div className="small faint">Signed in {fmtDate(a.signed_in_at)}</div></div>
+          </li>
+        ))}
+        {oidc.map((a) => (
           <li key={a.client_id} className="spread">
             <div><b>{a.name}</b> {a.signed_in && <Badge kind="ok">stays signed in</Badge>}
               {a.approved_at && <div className="small faint">Approved {fmtDate(a.approved_at)}</div>}</div>
@@ -251,6 +265,7 @@ function ConnectedApps() {
           </li>
         ))}
       </ul>
+      {saml.length > 0 && <div><button className="btn sm" onClick={signOutAll}>Sign out of all apps</button></div>}
     </div>
   );
 }

@@ -71,6 +71,8 @@ Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, G
 - ✅ Per-app consent screen, remembered per user; portal **Connected apps** with Disconnect
 - ✅ Bulk MFA reset and app changes revoke refresh tokens; expired ones cleaned up
 
-Verified: 63 API tests (8 new), migration 0007 up/down on SQLite, UI build
+- ✅ SAML signed AuthnRequests (per-app certificate, optional "require signed") and front-channel single logout (app-initiated and portal "Sign out of all apps")
 
-Next: SAML single logout / signed AuthnRequests (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+Verified: 88 backend tests (25 new, incl. `test_saml_slo.py`), ruff clean, frontend build passes. Migration 0008 downgrade was not exercised.
+
+Next: SAML encrypted assertions (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
