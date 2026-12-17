@@ -98,4 +98,12 @@ Admin console → **Apps (single sign-on)** → **Add SAML app**. Paste the app'
 Assertions are always signed (RSA-SHA256, exclusive C14N); the whole response is signed too unless you turn that off for an app.
 NameID is the user's email, username, or a persistent `omfa-<id>`. Attributes: `username`, `email`, `name`, `groups`.
 IdP-initiated sign-in: **Copy sign-in link** (`/api/saml/idp/<app id>`) for bookmarks or an app launcher. Passive requests (`IsPassive`) get a `NoPassive` response, because every sign-in asks for MFA.
-Not yet supported: encrypted assertions, signed AuthnRequests, single logout.
+
+Signed sign-in requests: paste the app's signing certificate (PEM or base64; RSA 2048+ or EC) in the app's settings, or import it from its metadata. A request that carries a signature is then always checked, and a bad signature is refused. Tick **Require signed sign-in requests** to refuse unsigned requests too. Redirect requests are checked over the raw query string (`SigAlg` + `Signature`); POST requests need an enveloped XML signature on the `AuthnRequest`. Accepted algorithms: RSA-SHA256/384/512 and ECDSA-SHA256/384/512; SHA-1 and DSA are refused. OpenMFA does not enforce the certificate's expiry; the expiry date is shown in the admin console, so replace certificates before they lapse. Signature failures are audited as `sso_login` failures.
+
+Single logout (front-channel, through the user's browser): set the app's **Single logout URL** and **binding** (Redirect or POST), which needs the app's certificate. Give the app the IdP single logout URL `OPENMFA_PUBLIC_URL/api/saml/slo` (also in the IdP metadata). Logout requests and responses from the app must be signed; everything OpenMFA sends is signed with the IdP key (Redirect: RSA-SHA256 query signature; POST: enveloped signature).
+- App-initiated: OpenMFA ends the user's SAML sessions, asks every other app they signed in to (with single logout set up) to sign them out, one after another, then returns a LogoutResponse to the first app. If another app does not confirm, the first app gets `PartialLogout`.
+- User-initiated: **Sign out of all apps** under Connected apps in the self-service portal.
+- OpenMFA has no session of its own, so "the user's session" means all of that user's active SAML sign-ins (kept for 12 hours); a logout from one app signs the user out of all of them. OIDC refresh tokens are not affected.
+
+Not yet supported: encrypted assertions.

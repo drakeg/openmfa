@@ -7,7 +7,7 @@ import logging
 import threading
 from datetime import timedelta
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 
 from .. import models as m
 from ..db import SessionLocal, engine
@@ -29,6 +29,9 @@ def cleanup(db) -> dict:
         "enrollment_tokens": db.execute(delete(m.EnrollmentToken).where(m.EnrollmentToken.expires_at < now - timedelta(days=7))).rowcount,
         "oidc_codes": db.execute(delete(m.OidcCode).where(m.OidcCode.expires_at < now - timedelta(days=1))).rowcount,
         "oidc_refresh_tokens": db.execute(delete(m.OidcRefreshToken).where(m.OidcRefreshToken.expires_at < now - timedelta(days=1))).rowcount,
+        "saml_sessions": db.execute(delete(m.SamlSession).where(
+            or_(m.SamlSession.expires_at < now - timedelta(days=1), m.SamlSession.ended_at < now - timedelta(days=1)))).rowcount,
+        "saml_logout_flows": db.execute(delete(m.SamlLogoutFlow).where(m.SamlLogoutFlow.expires_at < now - timedelta(days=1))).rowcount,
     }
     return res
 

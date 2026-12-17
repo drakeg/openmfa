@@ -90,13 +90,16 @@ export default function Sso() {
 /** Shown after an app signs the user out without a registered return address. */
 export function SignedOut() {
   const b = useBrand();
-  const app = new URLSearchParams(location.search).get("app");
+  const q = new URLSearchParams(location.search);
+  const app = q.get("app");
+  const partial = q.get("partial") === "1";
   return (
     <div className="auth-page">
       <div className="auth-card">
         <div className="logo"><Logo /> <div>{b.product_name}<div className="small muted" style={{ fontWeight: 500 }}>{b.org_name}</div></div></div>
         <div className="card stack">
           <h1>You're signed out</h1>
+          {partial && <div className="alert warn">Some apps didn't confirm the sign-out. Close your browser to be sure you're signed out everywhere.</div>}
           <p className="muted">{app ? `You've been signed out of ${app}.` : "You've been signed out."} You can close this window.</p>
           <a className="btn" href="/">Go to the self-service portal</a>
         </div>

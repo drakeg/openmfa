@@ -341,3 +341,41 @@ class SamlApp(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sp_cert: Mapped[str] = mapped_column(Text, default="")  # SP signing certificate, PEM ("" = none)
+    require_signed_requests: Mapped[bool] = mapped_column(Boolean, default=False)
+    slo_url: Mapped[str] = mapped_column(String(1000), default="")  # SP SingleLogoutService ("" = SLO off)
+    slo_binding: Mapped[str] = mapped_column(String(10), default="redirect")  # redirect | post
+
+
+class SamlSession(Base):
+    """One SAML sign-in to an app (one issued assertion). Used by single logout."""
+    __tablename__ = "saml_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("saml_apps.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name_id: Mapped[str] = mapped_column(String(500))
+    nameid_format: Mapped[str] = mapped_column(String(20))  # key of NAMEID dict
+    session_index: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SamlLogoutFlow(Base):
+    """Server-side state of one single-logout round trip across apps."""
+    __tablename__ = "saml_logout_flows"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)  # lookup_hash(flow token)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    origin_app_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None = IdP-initiated
+    origin_request_id: Mapped[str] = mapped_column(String(200), default="")
+    origin_relay_state: Mapped[str] = mapped_column(String(1024), default="")
+    pending: Mapped[list] = mapped_column(JSON, default=list)  # [{"app_id", "name_id", "format", "sessions": [str]}]
+    current_app_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    current_request_id: Mapped[str] = mapped_column(String(100), default="", index=True)
+    notified: Mapped[list] = mapped_column(JSON, default=list)  # app names that confirmed
+    failed: Mapped[list] = mapped_column(JSON, default=list)  # app names that did not confirm
+    partial: Mapped[bool] = mapped_column(Boolean, default=False)
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)

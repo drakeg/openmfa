@@ -1,6 +1,8 @@
 # Releases
 
 ## Unreleased — Sprint 5
+- SAML apps can sign their sign-in requests: add the app's certificate, optionally require signed requests (RSA/ECDSA, no SHA-1)
+- SAML single logout: apps can sign users out everywhere, and the portal has "Sign out of all apps" (front-channel, signed messages, partial sign-out reported)
 - OpenID Connect apps can keep users signed in: rotating refresh tokens (`offline_access`), per-app lifetime, automatic revocation of the whole session if an old token is reused
 - Sign-out from apps (RP-initiated logout) with registered return addresses, and a token revocation endpoint
 - Optional consent screen per app, remembered per user

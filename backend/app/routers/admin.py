@@ -625,7 +625,7 @@ def _check_uris(uris: list[str], required: bool = True) -> list[str]:
     if not out and required:
         raise HTTPException(400, "Add at least one redirect URI")
     for u in out:
-        if not (u.startswith("https://") or u.startswith("http://localhost") or u.startswith("http://127.0.0.1")) or "#" in u:
+        if not _secure_url(u) or "#" in u:
             raise HTTPException(400, f"Redirect URI must use https (or http://localhost for testing) and have no #fragment: {u}")
     return out
 
@@ -695,6 +695,10 @@ class SamlAppIn(BaseModel):
     sign_response: bool = True
     group_ids: list[int] = []
     enabled: bool = True
+    sp_cert: str = ""
+    require_signed_requests: bool = False
+    slo_url: str = ""
+    slo_binding: str = "redirect"
 
 
 class SamlMetadataIn(BaseModel):
@@ -702,22 +706,61 @@ class SamlMetadataIn(BaseModel):
 
 
 def _saml_dict(a: m.SamlApp) -> dict:
-    return {"id": a.id, "name": a.name, "entity_id": a.entity_id, "acs_url": a.acs_url, "nameid_format": a.nameid_format,
+    from ..services import saml
+    info = saml.cert_info(a.sp_cert) if a.sp_cert else {}
+    return {"sp_cert": a.sp_cert or "", "sp_cert_fingerprint": info.get("fingerprint", ""), "sp_cert_expires": info.get("not_after"),
+            "require_signed_requests": a.require_signed_requests, "slo_url": a.slo_url or "", "slo_binding": a.slo_binding or "redirect",
+            "id": a.id, "name": a.name, "entity_id": a.entity_id, "acs_url": a.acs_url, "nameid_format": a.nameid_format,
             "sign_response": a.sign_response, "group_ids": a.group_ids, "enabled": a.enabled, "created_at": a.created_at,
             "last_used_at": a.last_used_at}
+
+
+def _secure_url(u: str) -> bool:
+    """https with a host, or plain http only to exactly localhost / 127.0.0.1 (not look-alike hosts)."""
+    from urllib.parse import urlparse
+    try:
+        p = urlparse(u)
+        host = p.hostname
+        p.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        return False
+    if not host or p.username is not None or p.password is not None:
+        return False
+    return p.scheme == "https" or (p.scheme == "http" and host in ("localhost", "127.0.0.1"))
 
 
 def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
     acs, ent = body.acs_url.strip(), body.entity_id.strip()
     if not ent:
         raise HTTPException(400, "Enter the app's entity ID (also called Audience or SP identifier)")
-    if not (acs.startswith("https://") or acs.startswith("http://localhost") or acs.startswith("http://127.0.0.1")):
+    if not _secure_url(acs):
         raise HTTPException(400, "ACS URL must use https (or http://localhost for testing)")
     if body.nameid_format not in ("email", "username", "persistent"):
         raise HTTPException(400, "NameID format must be email, username or persistent")
     other = db.scalar(select(m.SamlApp).where(m.SamlApp.entity_id == ent, m.SamlApp.id != (a.id or 0)))
     if other:
         raise HTTPException(409, f"{other.name} already uses that entity ID")
+    from ..services import saml
+    cert = body.sp_cert.strip()
+    if cert:
+        try:
+            cert = saml.load_cert(cert)
+        except saml.SamlError as e:
+            msg = str(e)
+            if "RSA" in msg or "EC" in msg:
+                raise HTTPException(400, msg) from e
+            raise HTTPException(400, "The app's certificate could not be read. Paste the PEM (-----BEGIN CERTIFICATE-----) or base64 certificate.") from e
+    if body.require_signed_requests and not cert:
+        raise HTTPException(400, "Add the app's signing certificate to require signed sign-in requests")
+    slo = body.slo_url.strip()
+    if slo:
+        if not _secure_url(slo):
+            raise HTTPException(400, "Single logout URL must use https (or http://localhost for testing)")
+        if not cert:
+            raise HTTPException(400, "Add the app's signing certificate to use single logout")
+    if body.slo_binding not in ("redirect", "post"):
+        raise HTTPException(400, "Single logout binding must be redirect or post")
+    a.sp_cert, a.require_signed_requests, a.slo_url, a.slo_binding = cert, body.require_signed_requests, slo, body.slo_binding
     a.name, a.entity_id, a.acs_url = body.name.strip() or a.name or "App", ent, acs
     a.nameid_format, a.sign_response, a.group_ids, a.enabled = body.nameid_format, body.sign_response, body.group_ids, body.enabled
 
@@ -726,7 +769,7 @@ def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
 def list_saml(db: Session = Depends(get_db), s=Depends(reader)):
     from ..services import saml
     idp = {"entity_id": saml.entity_id(), "sso_url": saml.sso_url(), "metadata_url": saml.entity_id(),
-           "certificate": saml.cert_b64(db), "fingerprint": saml.fingerprint(db)}
+           "certificate": saml.cert_b64(db), "fingerprint": saml.fingerprint(db), "slo_url": saml.slo_url()}
     db.commit()
     return {"idp": idp, "apps": [_saml_dict(a) for a in db.scalars(select(m.SamlApp).order_by(m.SamlApp.name))]}
 
@@ -762,6 +805,7 @@ def update_saml(aid: int, body: SamlAppIn, request: Request, db: Session = Depen
 @router.delete("/saml/apps/{aid}")
 def delete_saml(aid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     a = db.get(m.SamlApp, aid) or _404()
+    db.execute(m.SamlSession.__table__.delete().where(m.SamlSession.app_id == a.id))
     db.delete(a)
     _log(db, s, request, "sso_app_deleted", a.name)
     db.commit()

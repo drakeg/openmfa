@@ -310,7 +310,14 @@ def connected_apps(user: m.User = Depends(portal_user), db: Session = Depends(ge
     for c in db.scalars(select(m.OidcClient).where(m.OidcClient.client_id.in_(set(live) | set(consents)))):
         out.append({"client_id": c.client_id, "name": c.name, "signed_in": c.client_id in live,
                     "approved_at": consents[c.client_id].granted_at if c.client_id in consents else None})
-    return {"apps": sorted(out, key=lambda a: a["name"].lower())}
+    saml: dict[int, dict] = {}
+    for r in db.scalars(select(m.SamlSession).where(m.SamlSession.user_id == user.id, m.SamlSession.ended_at.is_(None),
+                                                     m.SamlSession.expires_at > now)):
+        a = db.get(m.SamlApp, r.app_id)
+        if a and a.enabled and (r.app_id not in saml or r.created_at > saml[r.app_id]["signed_in_at"]):
+            saml[r.app_id] = {"app_id": a.id, "name": a.name, "signed_in_at": r.created_at}
+    return {"apps": sorted(out, key=lambda a: a["name"].lower()),
+            "saml": sorted(saml.values(), key=lambda a: a["name"].lower())}
 
 
 @router.delete("/apps/{client_id}")
