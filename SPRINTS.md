@@ -73,6 +73,6 @@ Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, G
 
 - ✅ SAML signed AuthnRequests (per-app certificate, optional "require signed") and front-channel single logout (app-initiated and portal "Sign out of all apps")
 
-Verified: 88 backend tests (25 new, incl. `test_saml_slo.py`), ruff clean, frontend build passes. Migration 0008 downgrade was not exercised.
+Verified: 93 backend tests (30 new, incl. `test_saml_slo.py`), ruff clean, frontend build passes. Migration 0008 downgrade was not exercised.
 
 Next: SAML encrypted assertions (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
