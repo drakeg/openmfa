@@ -1,5 +1,12 @@
 # Releases
 
+## Unreleased — Sprint 6
+- SAML apps can receive encrypted assertions (opt-in per app; AES-256-GCM and RSA-OAEP-SHA-256), with an optional separate encryption certificate; sign-in is refused, not sent in the clear, if the certificate is invalid or expired
+- OpenID Connect apps can be notified when a user signs out (back-channel logout): per-app address, session ID (`sid`) in ID tokens, background delivery with retries
+- "Sign out of all apps" and app-initiated SAML logout now also sign users out of OpenID Connect apps
+- Disabling or deleting a user, or disabling or deleting an app, now signs the user out of apps that support back-channel logout
+- Connected apps in the portal also lists apps you are signed in to without a refresh token
+
 ## Unreleased — Sprint 5
 - SAML apps can sign their sign-in requests: add the app's certificate, optionally require signed requests (RSA/ECDSA, no SHA-1)
 - SAML single logout: apps can sign users out everywhere, and the portal has "Sign out of all apps" (front-channel, signed messages, partial sign-out reported)

@@ -286,6 +286,8 @@ class OidcClient(Base):
     require_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    backchannel_logout_uri: Mapped[str] = mapped_column(String(1000), default="")  # "" = off
+    backchannel_logout_session_required: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class OidcRefreshToken(Base):
@@ -302,6 +304,7 @@ class OidcRefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     rotated: Mapped[bool] = mapped_column(Boolean, default=False)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    sid: Mapped[str] = mapped_column(String(64), default="", index=True)
 
 
 class OidcConsent(Base):
@@ -326,6 +329,39 @@ class OidcCode(Base):
     auth_time: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used: Mapped[bool] = mapped_column(Boolean, default=False)
+    sid: Mapped[str] = mapped_column(String(64), default="")
+
+
+class OidcSession(Base):
+    """One app's sign-in within an OpenMFA sign-in session (sid). Used for back-channel logout."""
+    __tablename__ = "oidc_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sid: Mapped[str] = mapped_column(String(64), index=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    end_reason: Mapped[str] = mapped_column(String(30), default="")
+
+
+class OidcLogoutDelivery(Base):
+    """Outbox of back-channel logout notices. The logout token itself is minted at send time, never stored."""
+    __tablename__ = "oidc_logout_deliveries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True)
+    client_name: Mapped[str] = mapped_column(String(150), default="")
+    uri: Mapped[str] = mapped_column(String(1000))  # snapshot at enqueue time
+    sub: Mapped[str] = mapped_column(String(64))
+    sid: Mapped[str] = mapped_column(String(64), default="")  # "" = sub-only notice (sessions created before Sprint 6)
+    username: Mapped[str] = mapped_column(String(150), default="")  # for audit only
+    reason: Mapped[str] = mapped_column(String(30), default="")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending | delivered | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    last_error: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class SamlApp(Base):
@@ -345,6 +381,8 @@ class SamlApp(Base):
     require_signed_requests: Mapped[bool] = mapped_column(Boolean, default=False)
     slo_url: Mapped[str] = mapped_column(String(1000), default="")  # SP SingleLogoutService ("" = SLO off)
     slo_binding: Mapped[str] = mapped_column(String(10), default="redirect")  # redirect | post
+    encrypt_assertions: Mapped[bool] = mapped_column(Boolean, default=False)
+    sp_encryption_cert: Mapped[str] = mapped_column(Text, default="")  # PEM; "" = use sp_cert
 
 
 class SamlSession(Base):

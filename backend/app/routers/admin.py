@@ -15,7 +15,7 @@ from ..config import get_settings as get_app_settings
 from ..db import get_db
 from ..deps import client_ip, staff_user
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, directory, emergency, providers, pskc, settings_store, syslog
+from ..services import audit, backchannel, directory, emergency, providers, pskc, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
 from .helpdesk import send_invite, user_summary
@@ -148,7 +148,10 @@ def bulk_users(body: BulkIn, request: Request, db: Session = Depends(get_db), s=
     done, emailed = 0, 0
     for u in db.scalars(select(m.User).where(m.User.id.in_(body.ids))).all():
         if body.action in ("enable", "disable"):
+            was_disabled = u.status == "disabled"
             u.status = "active" if body.action == "enable" else "disabled"
+            if u.status == "disabled" and not was_disabled:
+                backchannel.end_sessions(db, user_id=u.id, reason="user_disabled")
             _log(db, s, request, "user_updated", "status (bulk)", u.username)
         elif body.action == "unlock":
             u.locked, u.locked_until, u.failed_attempts = False, None, 0
@@ -160,6 +163,7 @@ def bulk_users(body: BulkIn, request: Request, db: Session = Depends(get_db), s=
         else:
             for c in list(u.credentials):
                 cs.remove(db, u, c)
+            backchannel.end_sessions(db, user_id=u.id, reason="user_deleted")
             _log(db, s, request, "user_deleted", "bulk", u.username)
             db.delete(u)
         done += 1
@@ -185,6 +189,7 @@ def create_user(body: UserIn, request: Request, db: Session = Depends(get_db), s
 def update_user(uid: int, body: UserIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     u = db.get(m.User, uid) or _404()
     data = body.model_dump(exclude_unset=True)
+    was_disabled = u.status == "disabled"
     for f in ("email", "display_name", "phone", "status", "group_id", "policy_id"):
         if f in data:
             setattr(u, f, data[f] if data[f] is not None or f in ("group_id", "policy_id") else "")
@@ -192,6 +197,8 @@ def update_user(uid: int, body: UserIn, request: Request, db: Session = Depends(
         if u.source != "local":
             raise HTTPException(400, "Directory users change their password in the directory")
         u.password_hash = hash_password(data["password"])
+    if u.status == "disabled" and not was_disabled:
+        backchannel.end_sessions(db, user_id=u.id, reason="user_disabled")
     _log(db, s, request, "user_updated", ",".join(k for k in data if k != "password") + (" password" if data.get("password") else ""), u.username)
     _commit(db)
     return user_summary(u)
@@ -202,6 +209,7 @@ def delete_user(uid: int, request: Request, db: Session = Depends(get_db), s=Dep
     u = db.get(m.User, uid) or _404()
     for c in list(u.credentials):
         cs.remove(db, u, c)
+    backchannel.end_sessions(db, user_id=u.id, reason="user_deleted")
     _log(db, s, request, "user_deleted", username=u.username)
     db.delete(u)
     db.commit()
@@ -604,13 +612,16 @@ class OidcClientIn(BaseModel):
     allow_refresh: bool = False
     refresh_days: int = 30
     require_consent: bool = False
+    backchannel_logout_uri: str = ""
+    backchannel_logout_session_required: bool = False
 
 
 def _oidc_dict(c: m.OidcClient) -> dict:
     return {"id": c.id, "name": c.name, "client_id": c.client_id, "public": c.public, "redirect_uris": c.redirect_uris,
             "group_ids": c.group_ids, "enabled": c.enabled, "created_at": c.created_at, "last_used_at": c.last_used_at,
             "post_logout_uris": c.post_logout_uris or [], "allow_refresh": c.allow_refresh, "refresh_days": c.refresh_days,
-            "require_consent": c.require_consent}
+            "require_consent": c.require_consent, "backchannel_logout_uri": c.backchannel_logout_uri or "",
+            "backchannel_logout_session_required": c.backchannel_logout_session_required}
 
 
 def _oidc_opts(c: m.OidcClient, body: "OidcClientIn") -> None:
@@ -618,6 +629,14 @@ def _oidc_opts(c: m.OidcClient, body: "OidcClientIn") -> None:
     if not 1 <= body.refresh_days <= 365:
         raise HTTPException(400, "Refresh token lifetime must be 1–365 days")
     c.allow_refresh, c.refresh_days, c.require_consent = body.allow_refresh, body.refresh_days, body.require_consent
+    uri = body.backchannel_logout_uri.strip()
+    if uri:
+        try:
+            uri = backchannel.validate_uri(uri)
+        except backchannel.BackchannelError as e:
+            raise HTTPException(400, f"Back-channel logout URI: {e}") from e
+    c.backchannel_logout_uri = uri
+    c.backchannel_logout_session_required = body.backchannel_logout_session_required
 
 
 def _check_uris(uris: list[str], required: bool = True) -> list[str]:
@@ -652,8 +671,11 @@ def create_oidc(body: OidcClientIn, request: Request, db: Session = Depends(get_
 @router.put("/sso/apps/{cid}")
 def update_oidc(cid: int, body: OidcClientIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     c = db.get(m.OidcClient, cid) or _404()
+    was_enabled = c.enabled
     c.name, c.redirect_uris, c.group_ids, c.enabled = body.name.strip() or c.name, _check_uris(body.redirect_uris), body.group_ids, body.enabled
     _oidc_opts(c, body)
+    if was_enabled and not c.enabled:
+        backchannel.end_client_sessions(db, c, "app_disabled")
     if not c.allow_refresh or not c.enabled:
         db.execute(m.OidcRefreshToken.__table__.update().where(m.OidcRefreshToken.client_id == c.client_id).values(revoked=True))
     _log(db, s, request, "sso_app_updated", c.name)
@@ -676,6 +698,8 @@ def rotate_oidc_secret(cid: int, request: Request, db: Session = Depends(get_db)
 @router.delete("/sso/apps/{cid}")
 def delete_oidc(cid: int, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     c = db.get(m.OidcClient, cid) or _404()
+    backchannel.end_client_sessions(db, c, "app_deleted")
+    db.execute(m.OidcSession.__table__.delete().where(m.OidcSession.client_id == c.client_id))
     db.execute(m.OidcCode.__table__.delete().where(m.OidcCode.client_id == c.client_id))
     db.execute(m.OidcRefreshToken.__table__.delete().where(m.OidcRefreshToken.client_id == c.client_id))
     db.execute(m.OidcConsent.__table__.delete().where(m.OidcConsent.client_id == c.client_id))
@@ -699,6 +723,8 @@ class SamlAppIn(BaseModel):
     require_signed_requests: bool = False
     slo_url: str = ""
     slo_binding: str = "redirect"
+    encrypt_assertions: bool = False
+    sp_encryption_cert: str = ""
 
 
 class SamlMetadataIn(BaseModel):
@@ -707,8 +733,19 @@ class SamlMetadataIn(BaseModel):
 
 def _saml_dict(a: m.SamlApp) -> dict:
     from ..services import saml
-    info = saml.cert_info(a.sp_cert) if a.sp_cert else {}
-    return {"sp_cert": a.sp_cert or "", "sp_cert_fingerprint": info.get("fingerprint", ""), "sp_cert_expires": info.get("not_after"),
+    def safe_info(pem: str | None) -> tuple[dict, bool]:
+        if not pem:
+            return {}, False
+        try:
+            return saml.cert_info(pem), False
+        except Exception:  # noqa: BLE001 - a corrupt stored cert must not break the whole list
+            return {}, True
+    info, _ = safe_info(a.sp_cert)
+    enc_info, enc_invalid = safe_info(a.sp_encryption_cert)
+    return {"encrypt_assertions": a.encrypt_assertions, "sp_encryption_cert": a.sp_encryption_cert or "",
+            "sp_encryption_cert_invalid": enc_invalid,
+            "sp_encryption_cert_fingerprint": enc_info.get("fingerprint", ""), "sp_encryption_cert_expires": enc_info.get("not_after"),
+            "sp_cert": a.sp_cert or "", "sp_cert_fingerprint": info.get("fingerprint", ""), "sp_cert_expires": info.get("not_after"),
             "require_signed_requests": a.require_signed_requests, "slo_url": a.slo_url or "", "slo_binding": a.slo_binding or "redirect",
             "id": a.id, "name": a.name, "entity_id": a.entity_id, "acs_url": a.acs_url, "nameid_format": a.nameid_format,
             "sign_response": a.sign_response, "group_ids": a.group_ids, "enabled": a.enabled, "created_at": a.created_at,
@@ -760,6 +797,18 @@ def _saml_apply(db: Session, a: m.SamlApp, body: SamlAppIn) -> None:
             raise HTTPException(400, "Add the app's signing certificate to use single logout")
     if body.slo_binding not in ("redirect", "post"):
         raise HTTPException(400, "Single logout binding must be redirect or post")
+    enc = body.sp_encryption_cert.strip()
+    if enc:
+        try:
+            enc = saml.load_encryption_cert(enc)
+        except saml.SamlError as e:
+            raise HTTPException(400, str(e)) from e
+    if body.encrypt_assertions and not enc:
+        try:
+            saml.load_encryption_cert(cert)  # raises the "add a certificate" message when empty
+        except saml.SamlError as e:
+            raise HTTPException(400, str(e)) from e
+    a.encrypt_assertions, a.sp_encryption_cert = body.encrypt_assertions, enc
     a.sp_cert, a.require_signed_requests, a.slo_url, a.slo_binding = cert, body.require_signed_requests, slo, body.slo_binding
     a.name, a.entity_id, a.acs_url = body.name.strip() or a.name or "App", ent, acs
     a.nameid_format, a.sign_response, a.group_ids, a.enabled = body.nameid_format, body.sign_response, body.group_ids, body.enabled
@@ -788,7 +837,7 @@ def create_saml(body: SamlAppIn, request: Request, db: Session = Depends(get_db)
     a = m.SamlApp()
     _saml_apply(db, a, body)
     db.add(a)
-    _log(db, s, request, "sso_app_created", a.name)
+    _log(db, s, request, "sso_app_created", a.name + (" (encrypted assertions)" if a.encrypt_assertions else ""))
     db.commit()
     return _saml_dict(a)
 
@@ -797,7 +846,7 @@ def create_saml(body: SamlAppIn, request: Request, db: Session = Depends(get_db)
 def update_saml(aid: int, body: SamlAppIn, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
     a = db.get(m.SamlApp, aid) or _404()
     _saml_apply(db, a, body)
-    _log(db, s, request, "sso_app_updated", a.name)
+    _log(db, s, request, "sso_app_updated", a.name + (" (encrypted assertions)" if a.encrypt_assertions else ""))
     db.commit()
     return _saml_dict(a)
 

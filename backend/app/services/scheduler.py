@@ -11,7 +11,7 @@ from sqlalchemy import delete, or_, select, text
 
 from .. import models as m
 from ..db import SessionLocal, engine
-from . import audit, directory
+from . import audit, backchannel, directory
 
 log = logging.getLogger("openmfa.scheduler")
 TICK_SECONDS = 60
@@ -31,6 +31,10 @@ def cleanup(db) -> dict:
         "oidc_refresh_tokens": db.execute(delete(m.OidcRefreshToken).where(m.OidcRefreshToken.expires_at < now - timedelta(days=1))).rowcount,
         "saml_sessions": db.execute(delete(m.SamlSession).where(
             or_(m.SamlSession.expires_at < now - timedelta(days=1), m.SamlSession.ended_at < now - timedelta(days=1)))).rowcount,
+        "oidc_sessions": db.execute(delete(m.OidcSession).where(
+            or_(m.OidcSession.expires_at < now - timedelta(days=1), m.OidcSession.ended_at < now - timedelta(days=1)))).rowcount,
+        "oidc_logout_deliveries": db.execute(delete(m.OidcLogoutDelivery).where(
+            m.OidcLogoutDelivery.status.in_(("delivered", "failed")), m.OidcLogoutDelivery.finished_at < now - timedelta(days=7))).rowcount,
         "saml_logout_flows": db.execute(delete(m.SamlLogoutFlow).where(m.SamlLogoutFlow.expires_at < now - timedelta(days=1))).rowcount,
     }
     return res
@@ -62,6 +66,7 @@ def _loop() -> None:
     while not _stop.wait(TICK_SECONDS):
         try:
             tick()
+            backchannel.kick()
         except Exception:  # noqa: BLE001  housekeeping must never kill the worker
             log.exception("scheduler tick failed")
 

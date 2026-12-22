@@ -229,14 +229,14 @@ function Rename({ cred, onClose }: { cred: any; onClose: () => void }) {
 
 /** Apps that keep the user signed in or that the user has approved. Disconnecting signs the user out of that app. */
 function ConnectedApps() {
-  const apps = useLoad(() => api<{ apps: { client_id: string; name: string; signed_in: boolean; approved_at: string | null }[]; saml: { app_id: number; name: string; signed_in_at: string }[] }>("/api/portal/apps", { realm: "user" }));
+  const apps = useLoad(() => api<{ apps: { client_id: string; name: string; signed_in: boolean; keeps_signed_in: boolean; approved_at: string | null }[]; saml: { app_id: number; name: string; signed_in_at: string }[] }>("/api/portal/apps", { realm: "user" }));
   const confirm = useConfirm();
   const toast = useToast();
   const oidc = apps.data?.apps || [];
   const saml = apps.data?.saml || [];
   if (!oidc.length && !saml.length) return null;
   async function signOutAll() {
-    if (!(await confirm({ title: "Sign out of all apps?", body: "You'll be signed out of every app you signed in to with single sign-on (SAML). Your browser will visit each app briefly.", confirm: "Sign out", danger: true }))) return;
+    if (!(await confirm({ title: "Sign out of all apps?", body: "You'll be signed out of every app you signed in to with single sign-on. Your browser may visit some apps briefly.", confirm: "Sign out", danger: true }))) return;
     try {
       const r = await api<{ next: string }>("/api/saml/logout", { realm: "user", method: "POST" });
       location.assign(r.next);
@@ -259,13 +259,13 @@ function ConnectedApps() {
         ))}
         {oidc.map((a) => (
           <li key={a.client_id} className="spread">
-            <div><b>{a.name}</b> {a.signed_in && <Badge kind="ok">stays signed in</Badge>}
+            <div><b>{a.name}</b> {a.keeps_signed_in ? <Badge kind="ok">stays signed in</Badge> : a.signed_in && <Badge kind="ok">signed in</Badge>}
               {a.approved_at && <div className="small faint">Approved {fmtDate(a.approved_at)}</div>}</div>
             <button className="btn sm" onClick={() => disconnect(a)}>Disconnect</button>
           </li>
         ))}
       </ul>
-      {saml.length > 0 && <div><button className="btn sm" onClick={signOutAll}>Sign out of all apps</button></div>}
+      {(saml.length > 0 || oidc.some((a) => a.signed_in)) && <div><button className="btn sm" onClick={signOutAll}>Sign out of all apps</button></div>}
     </div>
   );
 }

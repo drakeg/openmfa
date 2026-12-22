@@ -41,3 +41,4 @@ Every outcome is written to `audit_events`; failures count toward the user's loc
 * Staff sessions and user sessions are separate JWT audiences; staff must use TOTP.
 * Push devices hold a non-extractable ECDSA P-256 key in the browser (WebCrypto + IndexedDB). The server verifies a signature on every list/approve/deny call with a ±120 s timestamp window.
 * FreeRADIUS fails closed: anything except an explicit Access-Accept decision from the API is rejected.
+* SAML assertion encryption (AES-256-GCM, RSA-OAEP with SHA-256) is opt-in per app and fails closed: if the app's certificate is unusable no response is sent. OIDC back-channel logout is delivered from a persistent outbox in the background and is SSRF-hardened: https only, public addresses only, the connection is pinned to the checked address, redirects are not followed and proxies are ignored.
