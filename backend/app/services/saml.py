@@ -1,6 +1,7 @@
 """SAML 2.0 identity provider: signing certificate, metadata, AuthnRequest parsing and signed Responses."""
 import base64
 import html
+import os
 import zlib
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus, unquote_plus
@@ -8,6 +9,7 @@ from urllib.parse import quote_plus, unquote_plus
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import NameOID
 from defusedxml import ElementTree as SafeET
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -25,6 +27,13 @@ NS_MD = "urn:oasis:names:tc:SAML:2.0:metadata"
 NS_P = "urn:oasis:names:tc:SAML:2.0:protocol"
 NS_A = "urn:oasis:names:tc:SAML:2.0:assertion"
 NS_DS = "http://www.w3.org/2000/09/xmldsig#"
+NS_XENC = "http://www.w3.org/2001/04/xmlenc#"
+NS_XENC11 = "http://www.w3.org/2009/xmlenc11#"
+ENC_ELEMENT = NS_XENC + "Element"
+ENC_DATA_ALG = NS_XENC11 + "aes256-gcm"
+ENC_KEY_ALG = NS_XENC11 + "rsa-oaep"
+ENC_DIGEST_ALG = NS_XENC + "sha256"
+ENC_MGF_ALG = NS_XENC11 + "mgf1sha256"
 BIND_REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
 BIND_POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
 NAMEID = {
@@ -272,13 +281,82 @@ def cert_info(pem: str) -> dict:
             "subject": cert.subject.rfc4514_string()}
 
 
-def _first_cert(sp: etree._Element) -> str:
+def _cert_times(cert: x509.Certificate) -> tuple[datetime, datetime]:
+    nb = getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before.replace(tzinfo=timezone.utc)
+    na = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(tzinfo=timezone.utc)
+    return nb, na
+
+
+def load_encryption_cert(text: str, now: datetime | None = None) -> str:
+    """Normalize (PEM or bare base64 DER) and check an SP encryption certificate.
+    RSA >= 2048 bits only, inside its validity period. Returns PEM. Raises SamlError with an admin-readable message."""
+    text = (text or "").strip()
+    if not text:
+        raise SamlError("Add the app's encryption certificate (or its signing certificate) to encrypt assertions.")
+    if len(text) > MAX_CERT_CHARS:
+        raise SamlError("The encryption certificate could not be read.")
+    try:
+        if "BEGIN CERTIFICATE" in text:
+            cert = x509.load_pem_x509_certificate(text.encode())
+        else:
+            cert = x509.load_der_x509_certificate(base64.b64decode("".join(text.split()), validate=True))
+        pub = cert.public_key()
+        not_before, not_after = _cert_times(cert)
+    except Exception as e:  # noqa: BLE001
+        raise SamlError("The encryption certificate could not be read.") from e
+    if not isinstance(pub, rsa.RSAPublicKey):
+        raise SamlError("Encrypted assertions need an RSA certificate (2048 bits or more).")
+    if pub.key_size < 2048:
+        raise SamlError("The encryption certificate's RSA key must be at least 2048 bits.")
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if now > not_after:
+        raise SamlError(f"The encryption certificate expired on {not_after.strftime('%Y-%m-%d')}.")
+    if now < not_before:
+        raise SamlError(f"The encryption certificate is not valid until {not_before.strftime('%Y-%m-%d')}.")
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def encryption_cert(app: m.SamlApp) -> str:
+    """Effective encryption certificate PEM for an app with encrypt_assertions on:
+    app.sp_encryption_cert or app.sp_cert, re-checked with load_encryption_cert. Raises SamlError if missing/invalid."""
+    return load_encryption_cert(app.sp_encryption_cert or app.sp_cert or "")
+
+
+def encrypt_assertion(signed_assertion: etree._Element, cert_pem: str) -> etree._Element:
+    """Return a saml:EncryptedAssertion holding the signed assertion encrypted with AES-256-GCM,
+    the key wrapped with RSA-OAEP (SHA-256, MGF1-SHA-256) to cert_pem."""
+    pub = x509.load_pem_x509_certificate(cert_pem.encode()).public_key()
+    if not isinstance(pub, rsa.RSAPublicKey):
+        raise SamlError("Encrypted assertions need an RSA certificate (2048 bits or more).")
+    plaintext = etree.tostring(signed_assertion)
+    aes_key, iv = os.urandom(32), os.urandom(12)
+    data = iv + AESGCM(aes_key).encrypt(iv, plaintext, None)
+    wrapped = pub.encrypt(aes_key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+    X = lambda tag: f"{{{NS_XENC}}}{tag}"  # noqa: E731
+    root = etree.Element(f"{{{NS_A}}}EncryptedAssertion", nsmap={"saml": NS_A})
+    ed = etree.SubElement(root, X("EncryptedData"), nsmap={"xenc": NS_XENC, "ds": NS_DS}, Id=_rid(), Type=ENC_ELEMENT)
+    etree.SubElement(ed, X("EncryptionMethod"), Algorithm=ENC_DATA_ALG)
+    ki = etree.SubElement(ed, f"{{{NS_DS}}}KeyInfo")
+    ek = etree.SubElement(ki, X("EncryptedKey"), Id=_rid())
+    em = etree.SubElement(ek, X("EncryptionMethod"), Algorithm=ENC_KEY_ALG)
+    etree.SubElement(em, f"{{{NS_DS}}}DigestMethod", Algorithm=ENC_DIGEST_ALG)
+    etree.SubElement(em, f"{{{NS_XENC11}}}MGF", Algorithm=ENC_MGF_ALG, nsmap={"xenc11": NS_XENC11})
+    etree.SubElement(etree.SubElement(ek, X("CipherData")), X("CipherValue")).text = base64.b64encode(wrapped).decode()
+    etree.SubElement(etree.SubElement(ed, X("CipherData")), X("CipherValue")).text = base64.b64encode(data).decode()
+    return root
+
+
+def _first_cert(sp: etree._Element, use: str = "signing") -> str:
+    """First readable cert from a KeyDescriptor whose use matches (a KeyDescriptor without use= matches both).
+    For use="encryption", certificates that fail load_encryption_cert are skipped."""
     for kd in sp.findall(f"{{{NS_MD}}}KeyDescriptor"):
-        if kd.get("use", "signing") != "signing":
+        if kd.get("use", use) != use:
             continue
         for c in kd.iter(f"{{{NS_DS}}}X509Certificate"):
             try:
-                return load_cert(c.text or "")
+                return load_encryption_cert(c.text or "") if use == "encryption" else load_cert(c.text or "")
             except SamlError:
                 continue
     return ""
@@ -302,9 +380,12 @@ def parse_sp_metadata(xml: str) -> dict:
     out = {"entity_id": ent.get("entityID"), "acs_url": acs}
     sp = ent.find(f"{{{NS_MD}}}SPSSODescriptor")
     if sp is not None:
-        cert = _first_cert(sp)
+        cert = _first_cert(sp, "signing")
         if cert:
             out["sp_cert"] = cert
+        enc = _first_cert(sp, "encryption")
+        if enc and enc != cert:
+            out["sp_encryption_cert"] = enc
         slo: dict[str, str] = {}
         for el in sp.iter(f"{{{NS_MD}}}SingleLogoutService"):
             if el.get("Binding") == BIND_REDIRECT and el.get("Location"):
@@ -417,7 +498,9 @@ def nameid(app: m.SamlApp, user: m.User) -> str:
 
 
 def response(db: Session, app: m.SamlApp, user: m.User, acs: str, in_response_to: str, auth_time: int) -> str:
-    """A signed, base64-encoded SAML Response for the HTTP-POST binding."""
+    """A signed, base64-encoded SAML Response for the HTTP-POST binding (assertion encrypted when the app asks for it).
+    Raises SamlError (before anything is built or stored) if encryption is on and the certificate is unusable."""
+    enc_pem = encryption_cert(app) if app.encrypt_assertions else ""
     key, cert = keypair(db)
     now = _now()
     nsmap = {"samlp": NS_P, "saml": NS_A}
@@ -451,7 +534,8 @@ def response(db: Session, app: m.SamlApp, user: m.User, acs: str, in_response_to
                 A(at, "AttributeValue").text = v
 
     _placeholder(asr)
-    resp.append(_sign(asr, key, cert))
+    signed = _sign(asr, key, cert)
+    resp.append(encrypt_assertion(signed, enc_pem) if enc_pem else signed)
     if app.sign_response:
         _placeholder(resp)
         resp = _sign(resp, key, cert)

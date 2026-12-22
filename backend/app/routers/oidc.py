@@ -14,7 +14,7 @@ from .. import models as m
 from ..db import get_db
 from ..deps import _bearer, client_ip
 from ..security import ct_equal, lookup_hash, make_session, random_token, read_session
-from ..services import audit, authflow
+from ..services import audit, authflow, backchannel
 from ..services import oidc as svc
 
 router = APIRouter(tags=["sso"])
@@ -39,7 +39,9 @@ def discovery():
         "scopes_supported": svc.SCOPES,
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
         "code_challenge_methods_supported": ["S256"],
-        "claims_supported": ["sub", "name", "preferred_username", "email", "email_verified", "groups", "auth_time", "amr", "nonce"],
+        "claims_supported": ["sub", "name", "preferred_username", "email", "email_verified", "groups", "auth_time", "amr", "nonce", "sid"],
+        "backchannel_logout_supported": True,
+        "backchannel_logout_session_supported": True,
     }
 
 
@@ -120,6 +122,12 @@ def complete(body: CompleteIn, request: Request, authorization: str = Header(def
     if not c:
         raise HTTPException(400, "This application is no longer enabled.")
     ip = client_ip(request)
+    sid = sess.get("sid") or random_token(16)
+    if sess.get("sid") and backchannel.sid_ended(db, sid):
+        audit.record(db, "auth", "sso_login", result="failure", actor_type="user", actor=user.username, username=user.username,
+                     source_ip=ip, client=c.name, method="oidc", detail="session already signed out")
+        db.commit()
+        raise HTTPException(401, "You signed out. Please sign in again.")
     if c.group_ids and user.group_id not in c.group_ids:
         audit.record(db, "auth", "sso_login", result="failure", actor_type="user", actor=user.username, username=user.username,
                      source_ip=ip, client=c.name, detail="not in an allowed group")
@@ -138,7 +146,7 @@ def complete(body: CompleteIn, request: Request, authorization: str = Header(def
                      client=c.name, detail=claims["s"])
     code = random_token(32)
     db.add(m.OidcCode(code_hash=lookup_hash(code), client_id=c.client_id, user_id=user.id, redirect_uri=claims["r"], scope=claims["s"],
-                      nonce=claims["n"], code_challenge=claims["cc"], auth_time=int(sess["iat"]),
+                      nonce=claims["n"], code_challenge=claims["cc"], auth_time=int(sess["iat"]), sid=sid,
                       expires_at=m.utcnow() + timedelta(seconds=svc.CODE_TTL)))
     c.last_used_at = m.utcnow()
     audit.record(db, "auth", "sso_login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, client=c.name, method="oidc")
@@ -176,22 +184,24 @@ def _refresh(db: Session, c: m.OidcClient, refresh_token: str, scope: str) -> JS
         return _err("invalid_grant")
     user = db.get(m.User, row.user_id)
     if row.rotated:  # a rotated token came back: assume theft, end the whole session
-        svc.revoke_family(db, row.family)
+        backchannel.end_family(db, row.family, "refresh_reuse")
         audit.record(db, "auth", "sso_refresh_reuse", result="failure", actor_type="api", actor=c.name, username=user.username if user else "",
                      client=c.name, detail="rotated refresh token reused; session revoked")
         db.commit()
         return _err("invalid_grant")
     if not user or user.status != "active" or authflow.is_locked(user) or (c.group_ids and user.group_id not in c.group_ids):
-        svc.revoke_family(db, row.family)
+        backchannel.end_family(db, row.family, "access_removed")
         db.commit()
         return _err("invalid_grant")
     want = scope.split() if scope else row.scope.split()
     if not set(want) <= set(row.scope.split()):
         return _err("invalid_scope", "a refresh cannot widen the granted scope")
     row.rotated = True
-    out = svc.tokens(db, c, user, " ".join(want), row.auth_time, family=row.family)
+    out = svc.tokens(db, c, user, " ".join(want), row.auth_time, family=row.family, sid=row.sid)
     if "refresh_token" not in out:  # narrowed away offline_access: keep the session usable by rotating anyway
-        out["refresh_token"] = svc.issue_refresh(db, c, user, row.scope, row.auth_time, row.family)
+        out["refresh_token"] = svc.issue_refresh(db, c, user, row.scope, row.auth_time, row.family, sid=row.sid)
+    if row.sid:
+        backchannel.touch_session(db, c, user.id, row.sid, refresh=True)
     c.last_used_at = m.utcnow()
     audit.record(db, "auth", "sso_refresh", actor_type="api", actor=c.name, username=user.username, client=c.name, method="oidc")
     db.commit()
@@ -223,7 +233,9 @@ def token(request: Request, grant_type: str = Form(""), code: str = Form(""), re
     if not user or user.status != "active":
         return _err("invalid_grant")
     row.used = True
-    out = svc.tokens(db, c, user, row.scope, row.auth_time, row.nonce)
+    out = svc.tokens(db, c, user, row.scope, row.auth_time, row.nonce, sid=row.sid)
+    if row.sid:
+        backchannel.touch_session(db, c, user.id, row.sid, refresh="refresh_token" in out)
     audit.record(db, "auth", "sso_token", actor_type="api", actor=c.name, username=user.username, client=c.name, method="oidc")
     db.commit()
     return JSONResponse(out, headers=_NO_STORE)
@@ -247,7 +259,7 @@ def revoke(request: Request, token: str = Form(""), client_id: str = Form(""), c
         return _err("invalid_client", status=401)
     row = db.scalar(select(m.OidcRefreshToken).where(m.OidcRefreshToken.token_hash == lookup_hash(token)))
     if row and row.client_id == c.client_id:
-        svc.revoke_family(db, row.family)
+        backchannel.end_family(db, row.family, "revoked", notify=False)
         user = db.get(m.User, row.user_id)
         audit.record(db, "auth", "sso_revoked", actor_type="api", actor=c.name, username=user.username if user else "", client=c.name)
         db.commit()
@@ -268,9 +280,20 @@ async def logout(request: Request, db: Session = Depends(get_db)):
     if c and hint:
         user = db.get(m.User, int(hint["sub"]))
         if user:
+            hint_sid = str(hint.get("sid") or "")
+            k = 0
+            if hint_sid:
+                k = backchannel.end_sessions(db, user_id=user.id, sid=hint_sid, reason="rp_logout", exclude_client_id=c.client_id)
+                if not backchannel.sid_ended(db, hint_sid):  # marker so the ended sid cannot be reused
+                    now = m.utcnow()
+                    db.add(m.OidcSession(sid=hint_sid, client_id=c.client_id, user_id=user.id, expires_at=now, ended_at=now,
+                                         end_reason="rp_logout"))
+            else:
+                backchannel.end_sessions(db, user_id=user.id, client_id=c.client_id, reason="rp_logout", exclude_client_id=c.client_id)
             svc.revoke_user(db, user.id, c.client_id)
             audit.record(db, "auth", "sso_logout", actor_type="user", actor=user.username, username=user.username,
-                         source_ip=client_ip(request), client=c.name, method="oidc")
+                         source_ip=client_ip(request), client=c.name, method="oidc",
+                         detail=f"{k} other app(s) notified" if hint_sid else "")
             db.commit()
     target = params.get("post_logout_redirect_uri", "")
     if c and target and target in (c.post_logout_uris or []):

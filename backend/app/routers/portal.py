@@ -10,10 +10,9 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..db import get_db
 from ..deps import check_ip_rate, client_ip, portal_user
-from ..security import lookup_hash, make_session, read_session, serial
-from ..services import audit, authflow, settings_store, webauthn_svc
+from ..security import lookup_hash, make_session, random_token, read_session, serial
+from ..services import audit, authflow, backchannel, settings_store, webauthn_svc
 from ..services import credentials as cs
-from ..services import oidc as oidc_svc
 from ..services.otp import verify_any
 
 router = APIRouter(prefix="/api/portal", tags=["portal"])
@@ -35,7 +34,7 @@ class TicketIn(BaseModel):
 
 
 def _session(user: m.User, scope: str, remember_days: int = 0) -> dict:
-    out = {"token": make_session(str(user.id), "user", {"scope": scope}), "user": me_dict(user)}
+    out = {"token": make_session(str(user.id), "user", {"scope": scope, "sid": random_token(16)}), "user": me_dict(user)}
     if remember_days > 0:
         out["device_token"] = make_session(str(user.id), "user-device", {"u": user.username}, minutes=remember_days * 1440)
     return out
@@ -305,10 +304,13 @@ def connected_apps(user: m.User = Depends(portal_user), db: Session = Depends(ge
     live = {r.client_id: r.created_at for r in db.scalars(select(m.OidcRefreshToken).where(
         m.OidcRefreshToken.user_id == user.id, m.OidcRefreshToken.revoked.is_(False), m.OidcRefreshToken.rotated.is_(False),
         m.OidcRefreshToken.expires_at > now))}
+    sessions = set(db.scalars(select(m.OidcSession.client_id).where(
+        m.OidcSession.user_id == user.id, m.OidcSession.ended_at.is_(None), m.OidcSession.expires_at > now)))
     consents = {r.client_id: r for r in db.scalars(select(m.OidcConsent).where(m.OidcConsent.user_id == user.id))}
     out = []
-    for c in db.scalars(select(m.OidcClient).where(m.OidcClient.client_id.in_(set(live) | set(consents)))):
-        out.append({"client_id": c.client_id, "name": c.name, "signed_in": c.client_id in live,
+    for c in db.scalars(select(m.OidcClient).where(m.OidcClient.client_id.in_(set(live) | sessions | set(consents)))):
+        out.append({"client_id": c.client_id, "name": c.name, "signed_in": c.client_id in live or c.client_id in sessions,
+                    "keeps_signed_in": c.client_id in live,
                     "approved_at": consents[c.client_id].granted_at if c.client_id in consents else None})
     saml: dict[int, dict] = {}
     for r in db.scalars(select(m.SamlSession).where(m.SamlSession.user_id == user.id, m.SamlSession.ended_at.is_(None),
@@ -322,10 +324,10 @@ def connected_apps(user: m.User = Depends(portal_user), db: Session = Depends(ge
 
 @router.delete("/apps/{client_id}")
 def disconnect_app(client_id: str, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
-    n = oidc_svc.revoke_user(db, user.id, client_id)
+    k = backchannel.end_sessions(db, user_id=user.id, client_id=client_id, reason="disconnect")
     db.execute(m.OidcConsent.__table__.delete().where(m.OidcConsent.user_id == user.id, m.OidcConsent.client_id == client_id))
     c = db.scalar(select(m.OidcClient).where(m.OidcClient.client_id == client_id))
-    _log(db, user, request, "sso_app_disconnected", f"{c.name if c else client_id} ({n} session(s) ended)")
+    _log(db, user, request, "sso_app_disconnected", f"{c.name if c else client_id} ({k} logout notice(s) queued)")
     db.commit()
     return {"ok": True}
 

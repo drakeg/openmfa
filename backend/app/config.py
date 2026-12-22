@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     log_otp_to_console: bool = True
     # Comma-separated IPs/CIDRs allowed to set X-Forwarded-For ("*" = any; only behind a firewall)
     trusted_proxies: str = "127.0.0.1,::1"  # console SMS/voice/email provider prints codes (dev only)
+    # Allow OIDC back-channel logout to private-network (RFC 1918, ULA, CGNAT) and loopback addresses.
+    # Link-local (incl. cloud metadata 169.254.169.254), multicast and unspecified addresses are always refused.
+    backchannel_allow_private: bool = False
 
 
 @lru_cache

@@ -75,4 +75,26 @@ Then: first live deployment on the test host; NAS interop (pfSense, FortiGate, G
 
 Verified: 93 backend tests (30 new, incl. `test_saml_slo.py`), ruff clean, frontend build passes. Migration 0008 downgrade was not exercised.
 
-Next: SAML encrypted assertions (#8); first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+Next: first live deployment on the test host; NAS interop (pfSense, FortiGate, GlobalProtect)
+
+## Sprint 6 — Encrypted assertions and back-channel logout (2026-12-22)
+
+Delivered
+- ✅ SAML encrypted assertions per app: sign, encrypt (AES-256-GCM, RSA-OAEP SHA-256), sign the Response; separate encryption certificate; RSA 2048+ and validity enforced; fail closed with audit
+- ✅ OIDC back-channel logout per app: `sid` in ID tokens, signed `logout+jwt` tokens, persistent outbox with background delivery, timeouts and retries, SSRF-safe addresses
+- ✅ Sign-out paths now end app sessions and notify apps: RP logout, refresh reuse, access removed, portal disconnect and sign-out-all, SAML logout, MFA reset, user and app disable/delete
+- ✅ Admin console fields and badges; portal Connected apps lists apps signed in without refresh tokens
+
+Verified: `ruff check` clean, `pytest -q` 211 passed, frontend build passes. Migration 0009 upgrade, downgrade to 0008 and re-upgrade were exercised on a scratch SQLite database.
+
+Manual QA pending (browser verification deferred pending owner decision; the repo has no browser test setup). A human should run these in `/admin` and the portal, in light and dark mode and at 390 px width:
+- SAML app Edit: tick Encrypt assertions with an RSA 2048 certificate, Save, reopen (badge "encrypted assertions" and the ticked box persist)
+- SAML app Edit: separate encryption certificate shows its SHA-256 fingerprint and expiry after Save
+- SAML app with no certificate: Encrypt assertions is disabled; clearing both certificates unticks it
+- SAML app Edit: EC certificate or expired encryption certificate shows the red modal error and nothing is saved
+- SAML metadata import with an encryption key fills the encryption certificate and leaves Encrypt unticked
+- Encrypted sign-in reaches the app; an expired encryption certificate shows the fail-closed message on `/sso`
+- OIDC app Edit: set a back-channel logout URI, the session ID checkbox appears, badge "back-channel logout" shows after Save
+- OIDC app Edit: each invalid URI (http, private IP, metadata IP, userinfo, localhost, fragment) shows its error; clearing the URI hides the checkbox
+- Portal: Connected apps lists an app signed in without refresh tokens; "Sign out of all apps" (confirm and cancel), and Disconnect on one app
+- Audit log shows `sso_backchannel_logout` success after sign-out and failure for an unreachable app; disabling an OIDC app notifies it

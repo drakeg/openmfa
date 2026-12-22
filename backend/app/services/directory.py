@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..security import decrypt
+from . import backchannel
 
 log = logging.getLogger("openmfa.directory")
 
@@ -162,7 +163,10 @@ def sync(db: Session, d: m.Directory) -> dict:
             u.email = first(d.email_attr)
             u.display_name = first(d.display_attr)
             u.phone = first(d.phone_attr) or u.phone
+            was_disabled = u.status == "disabled"
             u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
+            if u.status == "disabled" and not was_disabled and u.id is not None:
+                backchannel.end_sessions(db, user_id=u.id, reason="user_disabled")
         conn.unbind()
         result = f"created {created}, updated {updated}"
         ok = True

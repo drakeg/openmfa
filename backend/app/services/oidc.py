@@ -56,9 +56,10 @@ def jwks(db: Session) -> dict:
     return {"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid, "n": _b64u(n.n), "e": _b64u(n.e)}]}
 
 
-def sign(db: Session, claims: dict) -> str:
+def sign(db: Session, claims: dict, typ: str = "") -> str:
     key, kid = signing_key(db)
-    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
+    headers = {"kid": kid, **({"typ": typ} if typ else {})}
+    return jwt.encode(claims, key, algorithm="RS256", headers=headers)
 
 
 def verify_access(db: Session, token: str) -> dict | None:
@@ -96,10 +97,11 @@ def verify_id_token(db: Session, token: str) -> dict | None:
         return None
 
 
-def issue_refresh(db: Session, client: m.OidcClient, user: m.User, scope: str, auth_time: int, family: str = "") -> str:
+def issue_refresh(db: Session, client: m.OidcClient, user: m.User, scope: str, auth_time: int, family: str = "",
+                  sid: str = "") -> str:
     tok = random_token(32)
     db.add(m.OidcRefreshToken(token_hash=lookup_hash(tok), family=family or random_token(16), client_id=client.client_id, user_id=user.id,
-                              scope=scope, auth_time=auth_time, expires_at=m.utcnow() + timedelta(days=max(1, client.refresh_days or 30))))
+                              scope=scope, auth_time=auth_time, sid=sid, expires_at=m.utcnow() + timedelta(days=max(1, client.refresh_days or 30))))
     return tok
 
 
@@ -127,7 +129,8 @@ def grant_consent(db: Session, user_id: int, client_id: str, scope: str) -> None
         db.add(m.OidcConsent(user_id=user_id, client_id=client_id, scopes=sorted(set(scope.split()))))
 
 
-def tokens(db: Session, client: m.OidcClient, user: m.User, scope: str, auth_time: int, nonce: str = "", family: str = "") -> dict:
+def tokens(db: Session, client: m.OidcClient, user: m.User, scope: str, auth_time: int, nonce: str = "", family: str = "",
+           sid: str = "") -> dict:
     now = int(time.time())
     access = sign(db, {"iss": issuer(), "aud": issuer() + "/api/oidc/userinfo", "sub": str(user.id), "client_id": client.client_id,
                        "scope": scope, "iat": now, "exp": now + ACCESS_TTL, "token_use": "access", "jti": random_token(12)})
@@ -136,7 +139,9 @@ def tokens(db: Session, client: m.OidcClient, user: m.User, scope: str, auth_tim
                  "amr": ["pwd", "mfa"], "at_hash": at_hash, **user_claims(user, scope)}
     if nonce:
         id_claims["nonce"] = nonce
+    if sid:
+        id_claims["sid"] = sid
     out = {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL, "id_token": sign(db, id_claims), "scope": scope}
     if client.allow_refresh and "offline_access" in scope.split():
-        out["refresh_token"] = issue_refresh(db, client, user, scope, auth_time, family)
+        out["refresh_token"] = issue_refresh(db, client, user, scope, auth_time, family, sid)
     return out

@@ -14,7 +14,7 @@ from .. import models as m
 from ..db import get_db
 from ..deps import _bearer, client_ip, portal_user
 from ..security import lookup_hash, make_session, read_session
-from ..services import audit, authflow
+from ..services import audit, authflow, backchannel
 from ..services import oidc as oidc_svc
 from ..services import saml as svc
 
@@ -164,6 +164,7 @@ def _slo_request(db: Session, request: Request, raw: bytes, msg: dict, relay_sta
         raise HTTPException(400, f"The sign-out request from {app.name} matches more than one user, so it was not processed.")
     user = db.get(m.User, sessions[0].user_id)
     flow, _ = svc.start_logout(db, sessions[0].user_id, origin=app, origin_request_id=msg["id"], origin_relay_state=relay_state)
+    backchannel.end_sessions(db, user_id=sessions[0].user_id, reason="saml_slo")
     name = user.username if user else ""
     audit.record(db, "auth", "sso_logout", actor_type="user", actor=name, username=name, client=app.name, method="saml",
                  source_ip=client_ip(request), detail=f"{len(flow.pending)} other app(s) to notify")
@@ -241,8 +242,10 @@ def slo_next(flow: str = "", db: Session = Depends(get_db)) -> Response:
 def portal_logout(request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)) -> dict:
     """Sign the user out of every app they signed in to with SAML."""
     flow, token = svc.start_logout(db, user.id, origin=None)
+    k = backchannel.end_sessions(db, user_id=user.id, reason="portal_logout")
     audit.record(db, "portal", "sso_logout", actor_type="user", actor=user.username, username=user.username,
-                 source_ip=client_ip(request), detail=f"sign out of all apps ({len(flow.pending)} to notify)")
+                 source_ip=client_ip(request),
+                 detail=f"sign out of all apps ({len(flow.pending)} to notify), {k} OpenID Connect notice(s) queued")
     if not flow.pending:
         flow.done = True
         db.commit()
@@ -307,8 +310,16 @@ def complete(body: CompleteIn, request: Request, authorization: str = Header(def
                      source_ip=ip, client=app.name, method="saml", detail="no email address for NameID")
         db.commit()
         raise HTTPException(403, f"{app.name} needs your email address, but your account doesn't have one. Contact the help desk.")
-    out = svc.response(db, app, user, app.acs_url, claims.get("rid", ""), int(sess["iat"]))
+    try:
+        out = svc.response(db, app, user, app.acs_url, claims.get("rid", ""), int(sess["iat"]))
+    except svc.SamlError as e:  # fail closed: no Response, no session, no plaintext fallback
+        audit.record(db, "auth", "sso_login", result="failure", actor_type="user", actor=user.username, username=user.username,
+                     source_ip=ip, client=app.name, method="saml", detail=f"assertion encryption: {e}")
+        db.commit()
+        raise HTTPException(400, f"{app.name} is set up to receive encrypted sign-ins, but its encryption certificate is "
+                                 "missing or not valid. Contact your administrator.") from e
     app.last_used_at = m.utcnow()
-    audit.record(db, "auth", "sso_login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, client=app.name, method="saml")
+    audit.record(db, "auth", "sso_login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, client=app.name,
+                 method="saml", detail="encrypted assertion" if app.encrypt_assertions else "")
     db.commit()
     return {"acs": app.acs_url, "saml_response": out, "relay_state": claims.get("rs", "")}
