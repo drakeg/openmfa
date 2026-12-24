@@ -18,6 +18,7 @@ from ..config import Settings
 from ..db import SessionLocal
 from . import service
 from .ber import BerError, frame_length
+from .gate import Slot
 from .protocol import (
     ABANDON_REQ,
     BIND_REQ,
@@ -41,6 +42,7 @@ from .protocol import (
     dn_within,
     encode_controls,
     extended_response,
+    filter_uses_secret,
     message,
     normalize_bind_name,
     normalize_dn,
@@ -60,7 +62,6 @@ log = logging.getLogger("openmfa.ldap_proxy")
 SYNC_WAIT_SECONDS = 10
 REFUSAL_AUDIT_INTERVAL = 60.0
 REFUSAL_TRACKED_IPS = 10_000
-WRITE_TIMEOUT = 30.0
 MAX_DIAGNOSTIC = 200
 RESPONSE_TAG = {BIND_REQ: BIND_RESP, SEARCH_REQ: SEARCH_DONE, EXT_REQ: EXT_RESP, **WRITE_OPS}
 
@@ -82,7 +83,8 @@ class ProxyConfig:
     tls_key: str = ""
     max_connections: int = 200
     max_connections_per_ip: int = 20
-    idle_timeout: float = 120.0
+    idle_timeout: float = 120.0  # to receive the next complete request
+    write_timeout: float = 60.0  # total time one response may wait for the client to read
     max_message_bytes: int = 262144
     worker_threads: int = 32  # bound on concurrent DB/ldap3 work
     heartbeat_seconds: float = 30.0  # 0 = no heartbeat
@@ -92,6 +94,7 @@ def config_from_settings(s: Settings) -> ProxyConfig:
     return ProxyConfig(
         host=s.ldap_listen, ldap_port=s.ldap_port or None, ldaps_port=s.ldaps_port or None, tls_cert=s.ldap_tls_cert, tls_key=s.ldap_tls_key,
         max_connections=s.ldap_max_connections, max_connections_per_ip=s.ldap_max_connections_per_ip, idle_timeout=float(s.ldap_idle_timeout),
+        write_timeout=float(s.ldap_write_timeout),
         max_message_bytes=s.ldap_max_message_bytes)
 
 
@@ -377,16 +380,22 @@ class Connection:
         self.failed_binds = 0
         self._buf = bytearray()
         self._closing = False
+        self._write_budget = server.cfg.write_timeout
 
     # ---- output ----
 
     async def _send(self, data: bytes) -> None:
         if self._closing and self.writer.is_closing():
             return
+        started = time.monotonic()
         try:
             self.writer.write(data)
-            await asyncio.wait_for(self.writer.drain(), WRITE_TIMEOUT)
-        except (OSError, ssl.SSLError, asyncio.TimeoutError, RuntimeError):
+            await asyncio.wait_for(self.writer.drain(), max(0.0, self._write_budget))
+            self._write_budget -= time.monotonic() - started  # shared by the whole response, so a slow reader cannot renew it per entry
+        except asyncio.TimeoutError:
+            self._closing = True
+            self.writer.transport.abort()  # a normal close would wait for the unread data
+        except (OSError, ssl.SSLError, RuntimeError):
             self._closing = True  # the client is gone; keep going quietly so the audit trail stays complete
 
     async def _reply(self, mid: int, op: bytes, controls: bytes = b"") -> None:
@@ -456,6 +465,8 @@ class Connection:
             return
         self.app_id = snap.id
         cfg = self.server.cfg
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + cfg.idle_timeout  # for a whole request: sending it a byte at a time does not extend it
         while not self._closing:
             try:
                 n = frame_length(self._buf, cfg.max_message_bytes)
@@ -463,8 +474,11 @@ class Connection:
                 await self._notice(ResultCode.PROTOCOL_ERROR, "Malformed request")
                 return
             if n is None:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
                 try:
-                    chunk = await asyncio.wait_for(self.reader.read(65536), cfg.idle_timeout)
+                    chunk = await asyncio.wait_for(self.reader.read(65536), remaining)
                 except asyncio.TimeoutError:
                     return
                 if not chunk:
@@ -473,7 +487,9 @@ class Connection:
                 continue
             data = bytes(self._buf[:n])
             del self._buf[:n]
+            self._write_budget = cfg.write_timeout
             await self._handle(data)
+            deadline = loop.time() + cfg.idle_timeout
 
     async def _handle(self, data: bytes) -> None:
         try:
@@ -553,7 +569,7 @@ class Connection:
         if code != ResultCode.SUCCESS:
             await self._reset_auth()
         await self._reply(mid, result(BIND_RESP, code, "", text))
-        if code == ResultCode.INVALID_CREDENTIALS:
+        if code in (ResultCode.INVALID_CREDENTIALS, ResultCode.CONFIDENTIALITY_REQUIRED):
             self.failed_binds += 1
             if self.failed_binds >= service.MAX_FAILED_BINDS_PER_CONNECTION:
                 await self._notice(ResultCode.UNWILLING_TO_PERFORM, "Too many failed sign-ins")
@@ -575,10 +591,36 @@ class Connection:
             if up is not None:
                 await up.close()
             return None, None
+        except BaseException:
+            if up is not None:
+                await up.close()
+            raise
         if code != 0:
             await up.close()
             return None, code
         return up, 0
+
+    async def _enter_ip_gate(self) -> Slot | None:
+        """Take a slot for one attempt from this address, so parallel guesses cannot pass the per-address limit. None: over the limit.
+
+        Waits without holding a worker, because the attempts it waits for may still need one."""
+        deadline = time.monotonic() + service.GATE_WAIT_SECONDS
+        limit = service.ip_limit()
+        while True:
+            slot = service.IP_GATE.enter(self.peer_ip)
+            try:
+                failures = await self.server.run_db(service.ip_failures, self.peer_ip)
+            except BaseException:
+                slot.release()
+                raise
+            if failures + slot.position < limit:
+                return slot
+            slot.release()
+            if failures >= limit:
+                return None
+            if time.monotonic() >= deadline:
+                raise BusyError()
+            await asyncio.sleep(service.GATE_POLL_SECONDS)
 
     async def _bind_decide(self, req, app: service.AppSnapshot) -> tuple[ResultCode, str]:
         if req.version != 3:
@@ -595,7 +637,7 @@ class Connection:
             await self._record(app, "invalid password encoding", "failure")
             return ResultCode.INVALID_CREDENTIALS, service.GENERIC_FAILURE
         if app.require_tls and not self.tls:
-            await self._record(app, "TLS required")
+            await self._record(app, service.TLS_REQUIRED)
             return ResultCode.CONFIDENTIALITY_REQUIRED, "Use LDAPS or StartTLS before signing in"
         if app.directory is None:
             await self._record(app, "no directory")
@@ -603,10 +645,20 @@ class Connection:
         if not app.directory.enabled:
             await self._record(app, "directory disabled")
             return ResultCode.UNAVAILABLE, "Directory not configured"
-        if await self.server.run_db(service.ip_throttled, self.peer_ip):
+        try:
+            slot = await self._enter_ip_gate()
+        except BusyError:
+            await self._record(app, "too many sign-ins at once from this address", "info")
+            raise
+        if slot is None:
             await self._record(app, "rate limited", "info")
             return ResultCode.UNWILLING_TO_PERFORM, "Too many failed attempts from your network. Try again later."
-        name = req.name
+        try:
+            return await self._bind_checked(req.name, password, app, slot)
+        finally:
+            slot.release()  # after the result is committed; authenticate_user releases it earlier while a push is waiting
+
+    async def _bind_checked(self, name: str, password: str, app: service.AppSnapshot, slot: Slot) -> tuple[ResultCode, str]:
         if not normalize_bind_name(name):
             await self._record(app, "invalid bind DN")
             return ResultCode.INVALID_CREDENTIALS, service.GENERIC_FAILURE
@@ -619,15 +671,15 @@ class Connection:
             if up is None:
                 await self.server.run_db(service.record_service_bind, app, name, self.peer_ip, False, f"upstream result {code}")
                 return ResultCode.INVALID_CREDENTIALS, service.GENERIC_FAILURE
+            self.upstream = up  # owned by the connection from here on, so every failure path below closes it
             await self.server.run_db(service.record_service_success, app, name, self.peer_ip)
-            if app.allow_search:
-                self.upstream = up
-            else:
+            if not app.allow_search:
+                self.upstream = None
                 await up.close()
             self.bound_kind, self.bound_identity, self.user_id = "service", name, None
             return ResultCode.SUCCESS, ""
 
-        outcome = await self.server.run_sync(_db_call, service.authenticate_user, app, name, password, self.peer_ip)
+        outcome = await self.server.run_sync(_db_call, service.authenticate_user, app, name, password, self.peer_ip, slot)
         if not outcome.ok:
             return outcome.code, outcome.message
         self.bound_kind, self.bound_identity, self.user_id = "user", outcome.identity, outcome.user_id
@@ -666,6 +718,9 @@ class Connection:
             return
         if not dn_within(req.base, app.search_base):
             await self._refuse_search(mid, app, "search base outside the allowed subtree", "Search base is outside the allowed subtree")
+            return
+        if filter_uses_secret(req.filter_raw):
+            await self._refuse_search(mid, app, "filter on a secret attribute", "The filter uses an attribute that cannot be searched")
             return
         if self.upstream is None:
             await self._done(mid, ResultCode.UNAVAILABLE, "Directory search unavailable; sign in again")
@@ -709,6 +764,9 @@ class Connection:
         count = 0
         try:
             async for tag, eop, ctrls in gen:
+                if self._closing:  # the client is gone or too slow: stop reading from the directory
+                    await up.abandon(up.last_message_id)
+                    return
                 if tag == SEARCH_ENTRY:
                     count += 1
                     if count > app.max_search_results:

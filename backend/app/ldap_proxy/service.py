@@ -1,6 +1,7 @@
 """Synchronous DB and authentication logic for the LDAP proxy. Every function takes a Session and runs in a worker thread."""
 import ipaddress
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -13,6 +14,7 @@ from ..config import get_settings
 from ..deps import recent_ip_failures
 from ..services import audit, authflow, directory
 from ..services.otp import verify_any
+from .gate import AttemptGate, Slot
 from .protocol import ResultCode, normalize_bind_name, normalize_dn
 from .upstream import DirSnapshot
 
@@ -26,8 +28,15 @@ STATUS_KEY = "ldap_proxy_status"  # m.Setting row; not in settings_store.DEFAULT
 STATUS_STALE_SECONDS = 90
 MAX_FAILED_BINDS_PER_CONNECTION = 5
 GENERIC_FAILURE = "Invalid credentials"
-# Our side's problem, not a wrong password: an outage must not leave the app server throttled after the directory is back.
-OUTAGE_DETAILS = ("directory unreachable", "directory disabled", "no directory")
+TLS_REQUIRED = "TLS required"
+USER_BUSY = "too many sign-ins at once for this user"
+# Not guesses, so they never throttle an address: an outage must not leave the app server throttled after the directory is back, and a
+# bind refused for missing TLS or for being busy never had its password checked.
+NOT_GUESSES = ("directory unreachable", "directory disabled", "no directory", TLS_REQUIRED, USER_BUSY)
+GATE_WAIT_SECONDS = 5.0  # how long an attempt waits for earlier ones when the next failures could reach a limit
+GATE_POLL_SECONDS = 0.2
+IP_GATE = AttemptGate()
+USER_GATE = AttemptGate()
 
 
 @dataclass(frozen=True)
@@ -112,10 +121,16 @@ def is_service_account(app: AppSnapshot, bind_name: str) -> bool:
     return bool(n) and n in app.service_accounts
 
 
+def ip_failures(db: Session, ip: str) -> int:
+    return recent_ip_failures(db, ip, (BIND_ACTION,), NOT_GUESSES) if ip else 0
+
+
+def ip_limit() -> int:
+    return get_settings().ldap_max_failures_per_ip
+
+
 def ip_throttled(db: Session, ip: str) -> bool:
-    if not ip:
-        return False
-    return recent_ip_failures(db, ip, (BIND_ACTION,), OUTAGE_DETAILS) >= get_settings().ldap_max_failures_per_ip
+    return bool(ip) and ip_failures(db, ip) >= ip_limit()
 
 
 # ---------------- audit helpers ----------------
@@ -203,9 +218,41 @@ def _otp_creds(user: m.User, policy: m.Policy, types: list[str]) -> list[m.Crede
     return authflow.active_creds(user, policy, types) if types else []  # active_creds treats [] as "every allowed type"
 
 
-def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str) -> BindOutcome:
-    """First factor against the app's directory, then the second factor. Writes exactly one ldap_bind audit row."""
+def _enter_user_gate(db: Session, user: m.User, policy: m.Policy) -> Slot | None:
+    """Take a slot for one attempt on this account, so parallel guesses cannot pass the lockout threshold. None: still busy after waiting.
 
+    Blocks a worker thread, which is safe: the attempts it waits for already have their own thread until they release their slot."""
+    deadline = time.monotonic() + GATE_WAIT_SECONDS
+    while True:
+        slot = USER_GATE.enter(user.id)
+        try:
+            db.refresh(user)
+            # position 0 always goes ahead: an administrator may have lowered the threshold below the failures already counted
+            if not policy.lockout_threshold or slot.position == 0 or user.failed_attempts + slot.position < policy.lockout_threshold:
+                return slot
+        except BaseException:
+            slot.release()
+            raise
+        slot.release()
+        db.commit()  # do not sit in a transaction while waiting
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(GATE_POLL_SECONDS)
+
+
+def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, ip_slot: Slot | None = None) -> BindOutcome:
+    """First factor against the app's directory, then the second factor. Writes exactly one ldap_bind audit row.
+
+    The attempt slots are held until the result is committed, or until the password is proven and only a push is outstanding."""
+    slots = [ip_slot] if ip_slot is not None else []
+    try:
+        return _authenticate(db, app, bind_name, password, peer_ip, slots)
+    finally:
+        for s in slots:
+            s.release()
+
+
+def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, slots: list[Slot]) -> BindOutcome:
     def done(ok: bool, detail: str, username: str, *, method: str = "", code: ResultCode = ResultCode.INVALID_CREDENTIALS,
              text: str = GENERIC_FAILURE) -> BindOutcome | None:
         audit.record(db, "auth", BIND_ACTION, result="success" if ok else "failure", actor=app.name, actor_type=ACTOR_TYPE, client=app.name,
@@ -257,6 +304,14 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
 
     # 4. policy
     policy = authflow.resolve_policy(db, user, app_row)
+    if user is not None:
+        db.commit()  # keeps an expired lock that is_locked has just cleared, before the row is read again
+        slot = _enter_user_gate(db, user, policy)
+        if slot is None:
+            return done(False, USER_BUSY, username, code=ResultCode.BUSY, text="Server busy")
+        slots.append(slot)
+        if user.status != "active" or authflow.is_locked(user):  # locked by an attempt that finished while this one waited
+            return done(False, "locked or disabled", username)
     ctx = {"source_ip": peer_ip, "client": app.name, "actor_type": ACTOR_TYPE, "actor": app.name}
     code: str | None = None
     ff_password: str | None = None
@@ -318,7 +373,6 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
     method = ""
     if not authflow.active_creds(user, policy):
         if policy.first_factor != "none" and ff_password is not None and authflow.grace_allows(policy):
-            authflow.register_success(user)
             return _success(db, app, app_row, user, d, is_dn, bind_dn, ff_password, "grace", "no credential; allowed by policy", done)
         return done(False, "no credential enrolled", username)
 
@@ -328,7 +382,6 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
         if not ok:
             authflow.register_failure(db, user, policy, **ctx)
             return done(False, "invalid security code", user.username)
-        authflow.register_success(user)
         return _success(db, app, app_row, user, d, is_dn, bind_dn, ff_password, method, "", done)
     if app.mfa_mode == "append" or not push_ok:
         authflow.register_failure(db, user, policy, **ctx)
@@ -338,10 +391,11 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
     # 11. push (blocks until answered or timed out)
     pr = authflow.create_push(db, user, {"app": app.name, "ip": peer_ip, "type": "ldap"}, policy.push_timeout, number_match=False)
     db.commit()
+    for s in slots:  # nothing left to guess, and waiting for a person must not hold up other sign-ins
+        s.release()
     status = authflow.wait_push(pr.id, max(1, policy.push_timeout))
     db.expire_all()
     if status == "approved":
-        authflow.register_success(user)
         return _success(db, app, app_row, user, d, is_dn, bind_dn, ff_password, "push", "", done)
     authflow.register_failure(db, user, policy, **ctx)
     return done(False, f"push {status}", user.username)
@@ -354,6 +408,8 @@ def _success(db, app, app_row, user, d, is_dn, bind_dn, ff_password, method, det
     if upstream_dn is None and want_search:  # before the success audit row: if this raises, the bind fails and no success is recorded
         found = directory.lookup(d, user.username)
         upstream_dn = found["dn"] if found else None
+    if not authflow.claim_success(db, user):
+        return done(False, "locked or disabled", user.username)
     done(True, detail, user.username, method=method)
     row = db.get(m.LdapApp, app_row.id)
     if row is not None:

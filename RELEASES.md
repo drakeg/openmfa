@@ -1,5 +1,16 @@
 # Releases
 
+## Unreleased — Sprint 8
+- Fixed: **Required group** on a directory never matched with OpenLDAP, so every user was refused. It now works for sign-in and sync
+- LDAP proxy: parallel sign-in attempts can no longer get past the account lockout or the per-address limit
+- LDAP proxy: a user locked or disabled while a push is waiting is refused even if the push is approved
+- LDAP proxy: password attributes are also removed when the directory names them by OID, more of them are covered, and searches that filter on them are refused
+- LDAP proxy: binds refused because TLS is required no longer throttle the app's address
+- LDAP proxy: clients that send or read very slowly are disconnected (new setting `OPENMFA_LDAP_WRITE_TIMEOUT`)
+- LDAP proxy: directory connections are closed when a sign-in fails half way
+- Failed sign-ins in the portal, RADIUS and LDAP are counted in the database, so simultaneous failures are all counted
+- Docker Compose now passes the LDAP proxy's connection limits and timeouts from `.env`
+
 ## Unreleased — Sprint 7
 - LDAP proxy: apps that can only sign users in with an LDAP bind now get MFA. The proxy checks the password with your Active Directory or LDAP server, then the second factor (password followed by the code, or password alone for a push). Start it with `docker compose --profile ldap up -d`; see docs/LDAP_PROXY.md
 - New admin page **LDAP apps** to register apps by client address, with a proxy status card

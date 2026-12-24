@@ -15,12 +15,14 @@ Build → test → fix → repeat. Before a PR:
 cd backend && ruff check app tests scripts && pytest -q
 cd frontend && npm run build
 cd frontend && npm run test:e2e         # browser tests (first: npm run test:e2e:install); when touching the UI, SSO or the LDAP proxy pages
+cd backend && OPENMFA_REQUIRE_SLAPD=1 pytest -q tests/test_ldap_openldap.py   # needs slapd and ldap-utils; when touching the LDAP proxy or directory.py
 sudo -E deploy/test/e2e_radius.sh     # when touching radius.py, authflow.py, otp.py or deploy/freeradius
 ```
 
 ## Rules
 - The RADIUS path must fail closed. Only `control:Response-Packet-Type = Access-Accept` may accept.
 - The LDAP proxy must fail closed too: only the explicit success branch of the bind may mark a connection as signed in; any error, timeout or exception leaves it anonymous.
+- Sign-in attempt limits must hold under parallel requests: change `failed_attempts` with `authflow.register_failure` / `claim_success`, and in the LDAP proxy release an attempt slot only after the result is committed.
 - Never store secrets in plain text; use `security.encrypt` / `lookup_hash`.
 - Every state-changing endpoint writes an audit event.
 - Keep PRs reviewable; update SPRINTS.md, BACKLOG.md and RELEASES.md with user-visible changes.

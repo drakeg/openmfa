@@ -35,7 +35,8 @@ class Settings(BaseSettings):
     ldap_tls_key: str = ""  # PEM path (never stored in the database)
     ldap_max_connections: int = 200
     ldap_max_connections_per_ip: int = 20
-    ldap_idle_timeout: int = 120  # seconds without a request before the connection is closed
+    ldap_idle_timeout: int = 120  # seconds a client has to send its next complete request
+    ldap_write_timeout: int = 60  # seconds one response may spend waiting for a client that reads slowly
     ldap_max_message_bytes: int = 262144
     ldap_max_failures_per_ip: int = 20  # failed binds from one address in 10 minutes before it is refused (an app server is one address)
 

@@ -100,4 +100,25 @@ Delivered
 Verified: `ruff check` clean, `pytest -q` 427 passed, 76 Playwright browser tests passed, frontend build passes. `deploy/test/e2e_radius.sh` runs in CI.
 
 Limitations
-- No live slapd or Active Directory test job: the proxy is tested against an in-process fake LDAP server with a real `ldap3` client
+- No live slapd or Active Directory test job: the proxy is tested against an in-process fake LDAP server with a real `ldap3` client (OpenLDAP added in Sprint 8)
+
+## Sprint 8 — LDAP proxy hardening and OpenLDAP tests
+
+Delivered: the five open review items from PR #42
+- ✅ Secret attributes are recognised by OID as well as by name
+- ✅ "TLS required" refusals no longer count toward the per-address limit (they do close the connection after 5)
+- ✅ The directory connection is closed when the audit write fails after a service account bind
+- ✅ Lockout and per-address limits hold under parallel binds: atomic counters, plus a slot for every attempt being checked
+- ✅ The idle timeout covers a whole request, and a response has a total write timeout
+
+Also delivered
+- ✅ CI job `ldap-e2e`: stock LDAP clients → proxy process → real OpenLDAP, with verified TLS on both sides, on PostgreSQL
+- ✅ Required group works with OpenLDAP (found by that test)
+- ✅ Search filters on secret attributes are refused
+- ✅ A lock or disable during a push wait wins over the approval
+
+Verified: `ruff check` clean, `pytest -q` 506 passed on SQLite and again on PostgreSQL (74 new, 28 of them against real OpenLDAP), frontend build passes, `deploy/test/e2e_radius.sh` passes.
+
+Limitations
+- Not tested against a live Active Directory
+- Attempt slots are per proxy process, and the portal and RADIUS do not have them yet (backlog 18)

@@ -51,7 +51,7 @@ With a certificate, the proxy offers **LDAPS** on the LDAPS port and **StartTLS*
 | `OPENMFA_LDAP_PORT` | 1389 (plain LDAP, StartTLS) | `OPENMFA_LDAP_HOST_PORT`, default 389 |
 | `OPENMFA_LDAPS_PORT` | 1636 (LDAPS), `0` turns it off | `OPENMFA_LDAPS_HOST_PORT`, default 636 |
 
-Allow only your app servers to reach these ports. The proxy also refuses clients that do not match a registered app (below), but a firewall is the first line of defence. Other settings (all `OPENMFA_`): `LDAP_LISTEN`, `LDAP_MAX_CONNECTIONS` (200), `LDAP_MAX_CONNECTIONS_PER_IP` (20), `LDAP_IDLE_TIMEOUT` (120 seconds), `LDAP_MAX_MESSAGE_BYTES` (262144), `LDAP_MAX_FAILURES_PER_IP` (20).
+Allow only your app servers to reach these ports. The proxy also refuses clients that do not match a registered app (below), but a firewall is the first line of defence. Other settings (all `OPENMFA_`): `LDAP_LISTEN`, `LDAP_MAX_CONNECTIONS` (200), `LDAP_MAX_CONNECTIONS_PER_IP` (20), `LDAP_IDLE_TIMEOUT` (120 seconds to send the next complete request, so sending it slowly does not extend it), `LDAP_WRITE_TIMEOUT` (60 seconds that one response may spend waiting for a client that reads slowly), `LDAP_MAX_MESSAGE_BYTES` (262144), `LDAP_MAX_FAILURES_PER_IP` (20).
 
 ## Which app is calling: source address matching
 
@@ -101,7 +101,9 @@ Many apps first bind as a read-only account to look up the user, then bind as th
 - Searches are allowed only after a successful bind, and only for a service account, or for a user when **Allow signed-in users to search** is on.
 - The base must be inside the app's search base (a whole-name comparison, so `dc=example,dc=com-evil` is not inside `dc=example,dc=com`). Otherwise the answer is `noSuchObject`.
 - The proxy forwards the filter and the requested attributes, bound to the directory as the account that signed in.
-- It never returns password and secret attributes: `userPassword`, `unicodePwd`, `dBCSPwd`, `ntPwdHistory`, `lmPwdHistory`, `sambaNTPassword`, `sambaLMPassword`, `supplementalCredentials`, and the LAPS attributes (`ms-Mcs-AdmPwd`, `msLAPS-Password`, `msLAPS-EncryptedPassword`, `msLAPS-EncryptedDSRMPassword`).
+- It never returns password and secret attributes, whether they are named or given as an OID: `userPassword`, `authPassword`, `pwdHistory`, `unicodePwd`, `dBCSPwd`, `ntPwdHistory`, `lmPwdHistory`, `supplementalCredentials`, `msDS-ManagedPassword`, `sambaNTPassword`, `sambaLMPassword`, `sambaPasswordHistory`, and the LAPS attributes (`ms-Mcs-AdmPwd`, `msLAPS-Password`, `msLAPS-EncryptedPassword`, `msLAPS-EncryptedDSRMPassword` and their histories).
+- A filter that tests one of those attributes is refused with `insufficientAccessRights` and audited, because the matches would reveal the value. So is an extensible match that names no attribute.
+- The list covers standard attributes only. If your directory keeps secrets in attributes of its own, deny the service account read access to them in the directory.
 - It returns at most **Max search results** entries, and drops referrals (search result references are never followed or returned).
 - Paged results controls are supported. Other controls are ignored unless they are marked critical, in which case the search fails with `unavailableCriticalExtension`.
 - The root DSE (an empty base, base scope) can be read before binding. It advertises LDAP version 3 and StartTLS where available.
@@ -109,8 +111,10 @@ Many apps first bind as a read-only account to look up the user, then bind as th
 ## Lockout and rate limits
 
 - Wrong passwords and wrong codes count toward the user's lockout, exactly as in the portal and RADIUS. After the policy's threshold the account is locked (audited as `user_locked`). A locked user cannot sign in, and the proxy does not contact the directory for them.
-- A connection that fails 5 binds is closed.
-- An address with 20 failed LDAP binds in 10 minutes is refused with `unwillingToPerform` before any directory call. Directory outages do not count. An app server is one address for all of its users, so raise `OPENMFA_LDAP_MAX_FAILURES_PER_IP` for a busy app; per-user lockout still applies.
+- A connection that fails 5 binds is closed. Binds refused because TLS is required count here too.
+- An address with 20 failed LDAP binds in 10 minutes is refused with `unwillingToPerform` before any directory call. Directory outages and binds refused because TLS is required do not count. An app server is one address for all of its users, so raise `OPENMFA_LDAP_MAX_FAILURES_PER_IP` for a busy app; per-user lockout still applies.
+- Parallel sign-ins cannot get around these limits. When the attempts being checked at that moment could reach a limit, the next one waits up to 5 seconds and is then answered `busy`. Waiting for a push approval does not count. This is tracked inside one proxy process: with several proxies on the same database, each can let through its own parallel attempts before the shared count catches up.
+- A user who is locked or disabled while a push is waiting is refused, even if the push is approved.
 - Per-address and total connection limits answer with a notice of disconnection.
 
 ## Audit events
