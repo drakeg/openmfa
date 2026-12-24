@@ -54,7 +54,7 @@ export default function SamlApps() {
         </div>
       )}
       <div className="card flush">
-        <table className="t">
+        <div className="t-scroll"><table className="t">
           <thead><tr><th>App</th><th>NameID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
           <tbody>{!list.data && <SkeletonRows cols={5} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
@@ -72,7 +72,7 @@ export default function SamlApps() {
               </td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>
         {list.data?.apps.length === 0 && <Empty icon="layers" title="No SAML apps">Add one, or import its metadata, to enable SAML sign-in.</Empty>}
       </div>
       {edit && <SamlModal app={edit} groups={groups.data || []} onClose={(r) => { setEdit(null); if (r) list.reload(); }} />}

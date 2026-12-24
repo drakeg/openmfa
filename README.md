@@ -21,7 +21,7 @@
 | **Sign-in methods** | Passkeys and security keys (WebAuthn: Face ID, Touch ID, Windows Hello, YubiKey) for the portal; push with phone notifications (installable OpenMFA Authenticator, Web Push, ECDSA-signed approvals, number matching), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, PSKC or CSV seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
 | **Self-service portal** | Sign in with password + MFA (optionally remember the device for N days), enroll/test/rename/remove methods, backup codes, activity history, "report lost phone", enrollment invite links |
 | **Help desk console** | Find users, verify caller identity (push / code), unlock, issue temporary codes, assign & resync tokens, disable/remove credentials, send enrollment links, notes, per-user activity |
-| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, AD/LDAP directories (test, scheduled sync, auto-provision), existing RADIUS/NPS servers as a password source, hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
+| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, LDAP apps (LDAP proxy), AD/LDAP directories (test, scheduled sync, auto-provision), existing RADIUS/NPS servers as a password source, hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
 | **Security** | Seeds and secrets encrypted at rest, replay protection, number matching, per-user lockout and per-IP rate limiting, optional invite-only enrollment, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
 | **Operations** | Docker Compose with optional HTTPS (Caddy, automatic Let's Encrypt), database migrations applied at startup, automatic cleanup of expired data |
 
@@ -35,6 +35,7 @@
 | Self-service portal, help desk console, admin console | ✅ |
 | Single sign-on for web apps (OpenID Connect) | ✅ |
 | Single sign-on for web apps (SAML 2.0) | ✅ |
+| LDAP proxy: MFA for apps that sign in with an LDAP bind | ✅ |
 | SAML 2.0 identity provider | 🔜 |
 | Passkeys / security keys (WebAuthn) in the portal | ✅ |
 | Password check against an existing RADIUS / NPS server | ✅ |
@@ -75,16 +76,18 @@ VPN/NAS ──RADIUS PAP──▶ FreeRADIUS ──JSON (rlm_rest)──▶ Open
    ── code / "1" ──▶ … ──▶ push to phone, user taps Approve ──▶ Access-Accept
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md)
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md) · [docs/LDAP_PROXY.md](docs/LDAP_PROXY.md) · [docs/TESTING.md](docs/TESTING.md)
 
 ## Development
 
 ```bash
 # API
 cd backend && pip install -r requirements-dev.txt && uvicorn app.main:app --reload
-pytest -q && ruff check app tests
+pytest -q && ruff check app tests scripts
 # Web UI (proxies /api to :8000)
 cd frontend && npm install && npm run dev
+# Browser tests (Playwright, headless Chromium; see docs/TESTING.md)
+cd frontend && npm run test:e2e:install && npm run test:e2e
 # Real FreeRADIUS end-to-end test (Ubuntu, needs freeradius freeradius-rest freeradius-utils)
 sudo -E deploy/test/e2e_radius.sh
 ```

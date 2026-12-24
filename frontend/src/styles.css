@@ -217,6 +217,8 @@ table.t { width: 100%; border-collapse: collapse; }
   .pagehead .row.wrap > .btn { flex: 1 1 auto; }
   .card { padding: 16px; } .card.flush { padding: 0; } .card-h { flex-wrap: wrap; padding: 12px 14px; }
   .hide-sm { display: none; }
+  .portal-top .in, .portal-top .row { flex-wrap: wrap; } .portal-top .in { gap: 8px 12px; }
+  .card .mono { overflow-wrap: anywhere; }
   .t th, .t td { padding: 9px 10px; }
   /* Row-per-card layout for tables marked .stack-sm */
   .t.stack-sm thead { display: none; }

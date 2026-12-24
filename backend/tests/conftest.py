@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pyotp  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import inspect, update  # noqa: E402
 
 from app import models as m  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
@@ -40,6 +41,16 @@ def staff_token(client):
     r = client.post("/api/staff/login/verify", json={"ticket": data["ticket"], "code": code})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _disable_leftover_directories():
+    """Directories a test module leaves enabled would be contacted (and time out) on every unknown sign-in in later modules."""
+    yield
+    with SessionLocal() as db:
+        if inspect(db.get_bind()).has_table("directories"):
+            db.execute(update(m.Directory).values(enabled=False))
+            db.commit()
 
 
 _n = [0]

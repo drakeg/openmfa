@@ -25,6 +25,19 @@ class Settings(BaseSettings):
     # Allow OIDC back-channel logout to private-network (RFC 1918, ULA, CGNAT) and loopback addresses.
     # Link-local (incl. cloud metadata 169.254.169.254), multicast and unspecified addresses are always refused.
     backchannel_allow_private: bool = False
+    # Extra CA certificates (PEM file) trusted for back-channel logout, in addition to the public roots.
+    backchannel_ca_file: str = ""
+    # LDAP proxy (python -m app.ldap_proxy). Ports are inside the container; 0 = listener off.
+    ldap_listen: str = "0.0.0.0"
+    ldap_port: int = 1389
+    ldaps_port: int = 0
+    ldap_tls_cert: str = ""  # PEM path; enables StartTLS on ldap_port and is required for ldaps_port
+    ldap_tls_key: str = ""  # PEM path (never stored in the database)
+    ldap_max_connections: int = 200
+    ldap_max_connections_per_ip: int = 20
+    ldap_idle_timeout: int = 120  # seconds without a request before the connection is closed
+    ldap_max_message_bytes: int = 262144
+    ldap_max_failures_per_ip: int = 20  # failed binds from one address in 10 minutes before it is refused (an app server is one address)
 
 
 @lru_cache

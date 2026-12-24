@@ -87,14 +87,17 @@ Delivered
 
 Verified: `ruff check` clean, `pytest -q` 211 passed, frontend build passes. Migration 0009 upgrade, downgrade to 0008 and re-upgrade were exercised on a scratch SQLite database.
 
-Manual QA pending (browser verification deferred pending owner decision; the repo has no browser test setup). A human should run these in `/admin` and the portal, in light and dark mode and at 390 px width:
-- SAML app Edit: tick Encrypt assertions with an RSA 2048 certificate, Save, reopen (badge "encrypted assertions" and the ticked box persist)
-- SAML app Edit: separate encryption certificate shows its SHA-256 fingerprint and expiry after Save
-- SAML app with no certificate: Encrypt assertions is disabled; clearing both certificates unticks it
-- SAML app Edit: EC certificate or expired encryption certificate shows the red modal error and nothing is saved
-- SAML metadata import with an encryption key fills the encryption certificate and leaves Encrypt unticked
-- Encrypted sign-in reaches the app; an expired encryption certificate shows the fail-closed message on `/sso`
-- OIDC app Edit: set a back-channel logout URI, the session ID checkbox appears, badge "back-channel logout" shows after Save
-- OIDC app Edit: each invalid URI (http, private IP, metadata IP, userinfo, localhost, fragment) shows its error; clearing the URI hides the checkbox
-- Portal: Connected apps lists an app signed in without refresh tokens; "Sign out of all apps" (confirm and cancel), and Disconnect on one app
-- Audit log shows `sso_backchannel_logout` success after sign-out and failure for an unreachable app; disabling an OIDC app notifies it
+Covered by Playwright browser tests (`frontend/e2e/`), light/dark/390 px, run in CI.
+
+## Sprint 7 — LDAP proxy and browser tests
+
+Delivered
+- ✅ LDAP proxy validation server (`python -m app.ldap_proxy`, compose profile `ldap`): apps that sign users in with an LDAP bind get password check against the directory, then the second factor (password+code, or push). Read-only: Bind, Search, StartTLS, WhoAmI. Fails closed
+- ✅ Per-app settings in the admin console (**LDAP apps**): client networks, directory, policy, groups, second-factor mode, service accounts, search limits, TLS requirement; proxy status card
+- ✅ Playwright browser tests for every Sprint 6 manual QA item, in light, dark and 390 px light and dark, in a new CI job
+- ✅ `OPENMFA_BACKCHANNEL_CA_FILE` for apps with an internal CA, and a loopback TLS test of back-channel delivery
+
+Verified: `ruff check` clean, `pytest -q` 427 passed, 76 Playwright browser tests passed, frontend build passes. `deploy/test/e2e_radius.sh` runs in CI.
+
+Limitations
+- No live slapd or Active Directory test job: the proxy is tested against an in-process fake LDAP server with a real `ldap3` client

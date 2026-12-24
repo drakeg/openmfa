@@ -6,3 +6,7 @@
 frontend/dist
 backend/static
 backend/tests
+deploy/ldap-proxy/tls
+frontend/e2e
+frontend/playwright-report
+frontend/test-results

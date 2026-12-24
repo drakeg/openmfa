@@ -1,9 +1,10 @@
 """LDAP / Active Directory integration (first-factor validation, lookup and user sync)."""
 import logging
 import ssl
+import threading
 
-from ldap3 import ALL_ATTRIBUTES, NONE, SUBTREE, Connection, Server, Tls
-from ldap3.core.exceptions import LDAPException
+from ldap3 import ALL_ATTRIBUTES, BASE, NONE, SUBTREE, Connection, Server, Tls
+from ldap3.core.exceptions import LDAPCommunicationError, LDAPException
 from ldap3.utils.conv import escape_filter_chars
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +14,18 @@ from ..security import decrypt
 from . import backchannel
 
 log = logging.getLogger("openmfa.directory")
+
+# Per-thread record of whether the last lookup/authenticate could not reach the directory (as opposed to a wrong password),
+# so callers such as the LDAP proxy can answer "unavailable" instead of counting a lockout failure.
+_last = threading.local()
+
+
+def last_unavailable() -> bool:
+    return bool(getattr(_last, "unavailable", False))
+
+
+def reset_unavailable() -> None:
+    _last.unavailable = False
 
 
 class DirectoryError(Exception):
@@ -81,12 +94,33 @@ def lookup(d: m.Directory, username: str) -> dict | None:
         finally:
             conn.unbind()
     except (LDAPException, DirectoryError) as e:
+        _last.unavailable = True
         log.error("directory %s lookup failed: %s", d.name, e)
+        return None
+
+
+def lookup_dn(d: m.Directory, dn: str) -> dict | None:
+    """Read one entry by DN (scope BASE) using the directory's service account. Returns the same attributes as lookup() or None."""
+    if d.kind == "radius":
+        return None
+    try:
+        conn = _bind(d)
+        try:
+            conn.search(dn, "(objectClass=*)", BASE, attributes=ALL_ATTRIBUTES, size_limit=2)
+            if len(conn.entries) != 1:
+                return None
+            return _attrs(d, conn.entries[0])
+        finally:
+            conn.unbind()
+    except (LDAPException, DirectoryError) as e:
+        _last.unavailable = True
+        log.error("directory %s DN lookup failed: %s", d.name, e)
         return None
 
 
 def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
     """Validate the user's directory password. Returns attributes on success."""
+    _last.unavailable = False
     if d.kind == "radius":
         from . import upstream_radius
 
@@ -102,7 +136,9 @@ def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
         conn = _bind(d, info["dn"], password)
         conn.unbind()
         return info
-    except (LDAPException, DirectoryError):
+    except (LDAPException, DirectoryError) as e:
+        if isinstance(e, LDAPCommunicationError):
+            _last.unavailable = True
         return None
 
 

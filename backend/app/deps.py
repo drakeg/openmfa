@@ -49,19 +49,26 @@ RATE_WINDOW_MIN = 10
 RATE_MAX_FAILURES = 20
 
 
-def check_ip_rate(db: Session, ip: str, actions: tuple[str, ...]) -> None:
-    """Throttle an IP after too many recent failed sign-ins (counted from the audit log, so it
-    works across workers and restarts)."""
-    if not ip:
-        return
+def recent_ip_failures(db: Session, ip: str, actions: tuple[str, ...], ignore_details: tuple[str, ...] = ()) -> int:
+    """Failed sign-ins from one IP in the throttle window, counted from the audit log (works across workers and restarts)."""
     from datetime import timedelta
 
     from sqlalchemy import func, select
 
     since = m.utcnow() - timedelta(minutes=RATE_WINDOW_MIN)
-    n = db.scalar(select(func.count(m.AuditEvent.id)).where(
-        m.AuditEvent.source_ip == ip, m.AuditEvent.result == "failure", m.AuditEvent.action.in_(actions), m.AuditEvent.ts >= since))
-    if n and n >= RATE_MAX_FAILURES:
+    q = select(func.count(m.AuditEvent.id)).where(
+        m.AuditEvent.source_ip == ip, m.AuditEvent.result == "failure", m.AuditEvent.action.in_(actions), m.AuditEvent.ts >= since)
+    if ignore_details:
+        q = q.where(func.coalesce(m.AuditEvent.detail, "").not_in(ignore_details))
+    return db.scalar(q) or 0
+
+
+def check_ip_rate(db: Session, ip: str, actions: tuple[str, ...]) -> None:
+    """Throttle an IP after too many recent failed sign-ins."""
+    if not ip:
+        return
+    n = recent_ip_failures(db, ip, actions)
+    if n >= RATE_MAX_FAILURES:
         raise HTTPException(429, f"Too many failed attempts from your network. Try again in {RATE_WINDOW_MIN} minutes.")
 
 

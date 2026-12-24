@@ -22,6 +22,9 @@ CRED_WEBAUTHN = "webauthn"  # passkey / security key (web portals only, not RADI
 CRED_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP, CRED_WEBAUTHN]
 RADIUS_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_SMS, CRED_VOICE, CRED_PUSH, CRED_BACKUP]
 
+LDAP_TYPES = [CRED_TOTP, CRED_HARDWARE, CRED_PUSH, CRED_BACKUP]  # methods usable over an LDAP bind
+LDAP_MFA_MODES = ("append_or_push", "append", "push")
+
 ROLES = ["superadmin", "admin", "helpdesk", "auditor"]
 
 
@@ -202,6 +205,28 @@ class RadiusClient(Base):
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class LdapApp(Base):
+    """An application that signs users in with an LDAP simple bind through the OpenMFA LDAP proxy."""
+    __tablename__ = "ldap_apps"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str] = mapped_column(String(300), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    allowed_networks: Mapped[list] = mapped_column(JSON, default=list)  # ["10.0.0.5", "10.1.0.0/24"]
+    directory_id: Mapped[int | None] = mapped_column(ForeignKey("directories.id", ondelete="SET NULL"), nullable=True)
+    policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id", ondelete="SET NULL"), nullable=True)
+    group_ids: Mapped[list] = mapped_column(JSON, default=list)  # empty = every user
+    mfa_mode: Mapped[str] = mapped_column(String(20), default="append_or_push")
+    service_account_dns: Mapped[list] = mapped_column(JSON, default=list)  # DNs or UPNs that skip MFA
+    require_tls: Mapped[bool] = mapped_column(Boolean, default=True)
+    allow_search: Mapped[bool] = mapped_column(Boolean, default=True)  # service accounts may search
+    allow_user_search: Mapped[bool] = mapped_column(Boolean, default=False)  # MFA-bound users may search
+    search_base_dn: Mapped[str] = mapped_column(String(500), default="")  # "" = directory base_dn
+    max_search_results: Mapped[int] = mapped_column(Integer, default=1000)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class StaffUser(Base):

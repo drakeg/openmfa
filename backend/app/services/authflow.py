@@ -29,7 +29,7 @@ def default_policy(db: Session) -> m.Policy:
     return p
 
 
-def resolve_policy(db: Session, user: m.User | None, client: m.RadiusClient | None = None) -> m.Policy:
+def resolve_policy(db: Session, user: m.User | None, client: "m.RadiusClient | m.LdapApp | None" = None) -> m.Policy:
     for pid in (
         user.policy_id if user else None,
         user.group.policy_id if user and user.group else None,
@@ -71,12 +71,17 @@ def register_success(user: m.User) -> None:
     user.last_auth_at = m.utcnow()
 
 
-def check_first_factor(db: Session, username: str, password: str) -> tuple[m.User | None, bool]:
-    """Validate username/password against local store or directory. Auto-provisions directory users."""
+def check_first_factor(db: Session, username: str, password: str, directory_id: int | None = None) -> tuple[m.User | None, bool]:
+    """Validate username/password against local store or directory. Auto-provisions directory users.
+
+    directory_id=None: any directory. directory_id set: an existing directory user must belong to that directory (otherwise
+    (user, False) without contacting any directory) and auto-provisioning uses only that directory."""
     user = find_user(db, username)
     if user:
         if user.source == "local":
             return user, verify_password(password, user.password_hash)
+        if directory_id is not None and user.directory_id != directory_id:
+            return user, False
         d = db.get(m.Directory, user.directory_id) if user.directory_id else None
         if not d or not d.enabled:
             return user, False
@@ -86,7 +91,10 @@ def check_first_factor(db: Session, username: str, password: str) -> tuple[m.Use
             user.phone = info["phone"] or user.phone
             user.display_name = info["display_name"] or user.display_name
         return user, bool(info)
-    dirs = db.scalars(select(m.Directory).where(m.Directory.enabled.is_(True), m.Directory.auto_provision.is_(True)).order_by(m.Directory.priority)).all()
+    q = select(m.Directory).where(m.Directory.enabled.is_(True), m.Directory.auto_provision.is_(True)).order_by(m.Directory.priority)
+    if directory_id is not None:
+        q = q.where(m.Directory.id == directory_id)
+    dirs = db.scalars(q).all()
     for d in dirs:
         info = directory.authenticate(d, username, password)
         if info:
