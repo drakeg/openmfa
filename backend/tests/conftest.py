@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 _tmp = tempfile.mkdtemp()
-os.environ["OPENMFA_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+# CI also runs the sign-in tests on PostgreSQL (an empty database), which is what Docker Compose uses
+os.environ["OPENMFA_DATABASE_URL"] = os.environ.get("OPENMFA_TEST_DATABASE_URL") or f"sqlite:///{_tmp}/test.db"
 os.environ["OPENMFA_SECRET_KEY"] = "test-secret-key-for-unit-tests-only-1234"
 os.environ["OPENMFA_RADIUS_API_KEY"] = "radius-test-key"
 os.environ["OPENMFA_ADMIN_PASSWORD"] = "Bootstrap!Pass123"

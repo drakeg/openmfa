@@ -14,6 +14,9 @@ pytest -q
 They use a scratch SQLite database and need no network, except for loopback sockets on `127.0.0.1`:
 
 - `tests/test_ldap_proxy.py` runs the LDAP proxy in a thread against an in-process fake directory (`tests/ldap_fake.py`) and talks to it with a real `ldap3` client, over plain LDAP, StartTLS and LDAPS. The throwaway certificates come from `tests/certs.py` and are created in a temporary directory for each run.
+- `tests/test_ldap_openldap.py` runs the proxy as its own process between the stock `ldapwhoami`/`ldapsearch` clients and a real OpenLDAP server, with verified TLS on both sides. It needs `sudo apt install slapd ldap-utils` and is skipped without them (`OPENMFA_REQUIRE_SLAPD=1` makes that a failure). slapd runs as your user from a temporary directory; the system's own slapd is not touched.
+- `tests/test_ldap_hardening.py` covers parallel guesses, slow clients, failures half way through a bind and secret attributes.
+- The CI job `ldap-e2e` runs the proxy tests against OpenLDAP and PostgreSQL. To use PostgreSQL locally, point `OPENMFA_TEST_DATABASE_URL` at an empty database.
 - `tests/test_ldap_ber.py` covers the wire format and DN helpers; `tests/test_ldap_admin.py` the admin API.
 - `tests/test_backchannel_tls.py` delivers OIDC back-channel logout over real TLS to a loopback HTTPS server, with and without a trusted CA.
 - `tests/test_migration_0010.py` runs the Alembic upgrade, downgrade and re-upgrade in a subprocess.

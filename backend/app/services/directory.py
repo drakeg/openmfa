@@ -32,6 +32,10 @@ class DirectoryError(Exception):
     pass
 
 
+# OpenLDAP keeps memberOf as an operational attribute, which "*" does not return, so it has to be asked for by name.
+USER_ATTRIBUTES = [ALL_ATTRIBUTES, "memberOf"]
+
+
 def _server(d: m.Directory) -> Server:
     tls = Tls(validate=ssl.CERT_REQUIRED if d.verify_tls else ssl.CERT_NONE)
     return Server(d.url, use_ssl=d.url.lower().startswith("ldaps://"), tls=tls, get_info=NONE, connect_timeout=5)
@@ -80,7 +84,7 @@ def _ad_disabled(uac: str) -> bool:
 
 def _search_user(conn: Connection, d: m.Directory, username: str) -> dict | None:
     flt = d.user_filter.replace("{username}", escape_filter_chars(username))
-    conn.search(d.base_dn, flt, SUBTREE, attributes=ALL_ATTRIBUTES, size_limit=2)
+    conn.search(d.base_dn, flt, SUBTREE, attributes=USER_ATTRIBUTES, size_limit=2)
     if len(conn.entries) != 1:
         return None
     return _attrs(d, conn.entries[0])
@@ -106,7 +110,7 @@ def lookup_dn(d: m.Directory, dn: str) -> dict | None:
     try:
         conn = _bind(d)
         try:
-            conn.search(dn, "(objectClass=*)", BASE, attributes=ALL_ATTRIBUTES, size_limit=2)
+            conn.search(dn, "(objectClass=*)", BASE, attributes=USER_ATTRIBUTES, size_limit=2)
             if len(conn.entries) != 1:
                 return None
             return _attrs(d, conn.entries[0])
@@ -168,7 +172,7 @@ def sync(db: Session, d: m.Directory) -> dict:
     try:
         conn = _bind(d)
         entries = conn.extend.standard.paged_search(
-            d.base_dn, d.sync_filter, SUBTREE, attributes=ALL_ATTRIBUTES, paged_size=500, generator=True
+            d.base_dn, d.sync_filter, SUBTREE, attributes=USER_ATTRIBUTES, paged_size=500, generator=True
         )
         for e in entries:
             if e.get("type") != "searchResEntry":

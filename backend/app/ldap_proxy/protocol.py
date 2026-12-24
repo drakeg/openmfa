@@ -58,9 +58,28 @@ OID_WHOAMI = "1.3.6.1.4.1.4203.1.11.3"
 OID_NOTICE_OF_DISCONNECTION = "1.3.6.1.4.1.1466.20036"
 OID_PAGED_RESULTS = "1.2.840.113556.1.4.319"
 FORWARDED_CONTROLS = frozenset({OID_PAGED_RESULTS})
-SECRET_ATTRIBUTES = frozenset(a.lower() for a in (
-    "userPassword", "unicodePwd", "ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword",
-    "msLAPS-EncryptedDSRMPassword", "sambaNTPassword", "sambaLMPassword", "supplementalCredentials", "dBCSPwd", "ntPwdHistory", "lmPwdHistory"))
+# Attribute name -> OID. A directory accepts either form in a request, and may answer with the OID.
+SECRET_ATTRIBUTE_OIDS = {
+    "userPassword": "2.5.4.35",
+    "authPassword": "1.3.6.1.4.1.4203.1.3.4",
+    "pwdHistory": "1.3.6.1.4.1.42.2.27.8.1.20",
+    "unicodePwd": "1.2.840.113556.1.4.90",
+    "dBCSPwd": "1.2.840.113556.1.4.55",
+    "ntPwdHistory": "1.2.840.113556.1.4.94",
+    "lmPwdHistory": "1.2.840.113556.1.4.160",
+    "supplementalCredentials": "1.2.840.113556.1.4.125",
+    "msDS-ManagedPassword": "1.2.840.113556.1.4.2196",
+    "ms-Mcs-AdmPwd": "1.2.840.113556.1.8000.2554.50051.45980.28112.18903.35903.6685103.1224907.2.1",
+    "msLAPS-Password": "1.2.840.113556.1.6.44.1.2",
+    "msLAPS-EncryptedPassword": "1.2.840.113556.1.6.44.1.3",
+    "msLAPS-EncryptedPasswordHistory": "1.2.840.113556.1.6.44.1.4",
+    "msLAPS-EncryptedDSRMPassword": "1.2.840.113556.1.6.44.1.5",
+    "msLAPS-EncryptedDSRMPasswordHistory": "1.2.840.113556.1.6.44.1.6",
+    "sambaLMPassword": "1.3.6.1.4.1.7165.2.1.24",
+    "sambaNTPassword": "1.3.6.1.4.1.7165.2.1.25",
+    "sambaPasswordHistory": "1.3.6.1.4.1.7165.2.1.54",
+}
+SECRET_ATTRIBUTES = frozenset(a.lower() for a in SECRET_ATTRIBUTE_OIDS) | frozenset(SECRET_ATTRIBUTE_OIDS.values())
 
 
 class ProtocolError(ValueError):
@@ -274,6 +293,43 @@ def search_entry(dn: str, attrs: dict[str, list[bytes]]) -> bytes:
     return encode(SEARCH_ENTRY, enc_str(dn) + enc_seq(*items))
 
 
+def is_secret_attribute(name: str, denied: frozenset[str] = SECRET_ATTRIBUTES) -> bool:
+    """True for a denied attribute given by name or OID, with or without options (";binary") or the old "OID." prefix."""
+    return name.split(";", 1)[0].strip().lower().removeprefix("oid.") in denied
+
+
+_FILTER_SETS = (0xA0, 0xA1, 0xA2)  # and, or, not
+_FILTER_ASSERTIONS = (0xA3, 0xA4, 0xA5, 0xA6, 0xA8)  # equality, substrings, >=, <=, approx: the attribute comes first
+_FILTER_PRESENT = 0x87
+_FILTER_EXTENSIBLE = 0xA9
+
+
+def filter_uses_secret(filter_raw: bytes) -> bool:
+    """True if a search filter tests a secret attribute. Removing the attribute from the results is not enough: a caller could still
+    guess its value one character at a time from which filters match. An extensible match without an attribute tests every attribute
+    the rule applies to, so it counts as well."""
+
+    def walk(f: Tlv) -> bool:
+        if f.tag in _FILTER_SETS:
+            return any([walk(c) for c in f.children()])  # a list, so that every branch is validated
+        if f.tag in _FILTER_ASSERTIONS:
+            return is_secret_attribute(_text(_expect(f.children()[0], 0x04).value))
+        if f.tag == _FILTER_PRESENT:
+            return is_secret_attribute(_text(f.value))
+        if f.tag == _FILTER_EXTENSIBLE:
+            types = [c for c in f.children() if c.tag == 0x82]
+            return not types or any(is_secret_attribute(_text(c.value)) for c in types)
+        raise ProtocolError("unknown filter")
+
+    try:
+        tlv, end = read_tlv(filter_raw, 0)
+        if end != len(filter_raw):
+            raise ProtocolError("bad filter")
+        return walk(tlv)
+    except (BerError, IndexError) as e:
+        raise ProtocolError("bad filter") from e
+
+
 def strip_attributes(entry_op: Tlv, denied: frozenset[str] = SECRET_ATTRIBUTES) -> bytes:
     """Re-encode a SearchResultEntry without the denied attributes (attribute options such as ;binary are ignored)."""
     try:
@@ -283,7 +339,7 @@ def strip_attributes(entry_op: Tlv, denied: frozenset[str] = SECRET_ATTRIBUTES) 
         kept = []
         for attr in _expect(parts[1], 0x30).children():
             name = _text(_expect(attr, 0x30).children()[0].value)
-            if name.split(";", 1)[0].strip().lower() in denied:
+            if is_secret_attribute(name, denied):
                 continue
             kept.append(attr.encode())
         return encode(SEARCH_ENTRY, parts[0].encode() + enc_seq(*kept))

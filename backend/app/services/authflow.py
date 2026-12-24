@@ -8,7 +8,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -56,7 +56,12 @@ def is_locked(user: m.User) -> bool:
 
 
 def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None:
-    user.failed_attempts += 1
+    # Counted in the database, not in Python: parallel failures must each add one. The UPDATE also holds the row until commit, so
+    # only one of them can be the attempt that locks the account.
+    db.flush()
+    db.execute(update(m.User).where(m.User.id == user.id).values(failed_attempts=m.User.failed_attempts + 1)
+               .execution_options(synchronize_session=False))
+    db.refresh(user, ["failed_attempts", "locked", "locked_until"])
     if policy.lockout_threshold and user.failed_attempts >= policy.lockout_threshold and not user.locked:
         user.locked = True
         user.locked_until = m.utcnow() + timedelta(minutes=policy.lockout_minutes) if policy.lockout_minutes else None
@@ -69,6 +74,18 @@ def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None
 def register_success(user: m.User) -> None:
     user.failed_attempts = 0
     user.last_auth_at = m.utcnow()
+
+
+def claim_success(db: Session, user: m.User) -> bool:
+    """register_success, but only if the account is still active and unlocked at this moment. False means the sign-in must be refused:
+    the user was locked or disabled while this attempt was being checked (or while a push was waiting)."""
+    db.flush()
+    now = m.utcnow()
+    done = db.execute(
+        update(m.User).where(m.User.id == user.id, m.User.status == "active", or_(m.User.locked.is_(False), m.User.locked_until <= now))
+        .values(failed_attempts=0, last_auth_at=now, locked=False, locked_until=None).execution_options(synchronize_session=False))
+    db.refresh(user, ["failed_attempts", "last_auth_at", "locked", "locked_until", "status"])
+    return done.rowcount == 1
 
 
 def check_first_factor(db: Session, username: str, password: str, directory_id: int | None = None) -> tuple[m.User | None, bool]:
