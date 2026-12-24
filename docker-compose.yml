@@ -28,7 +28,16 @@ services:
       OPENMFA_ISSUER: ${OPENMFA_ISSUER:-OpenMFA}
       # Only these addresses may set X-Forwarded-For (the Caddy container / your load balancer)
       OPENMFA_TRUSTED_PROXIES: ${OPENMFA_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12}
+      OPENMFA_BACKCHANNEL_ALLOW_PRIVATE: ${OPENMFA_BACKCHANNEL_ALLOW_PRIVATE:-false}
+      # A path inside the container: mount the PEM file too
+      OPENMFA_BACKCHANNEL_CA_FILE: ${OPENMFA_BACKCHANNEL_CA_FILE:-}
     ports: ["${OPENMFA_HTTP_PORT:-8080}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   # HTTPS reverse proxy (needed for phones to pair the Authenticator):
   #   docker compose --profile https up -d
@@ -57,6 +66,29 @@ services:
     ports:
       - "1812:1812/udp"
       - "1813:1813/udp"
+
+  # LDAP proxy for apps that sign users in with an LDAP bind:  docker compose --profile ldap up -d
+  # See docs/LDAP_PROXY.md for the TLS certificate it needs.
+  ldap-proxy:
+    image: ghcr.io/drakeg/openmfa:latest
+    profiles: ["ldap"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.ldap_proxy"]
+    depends_on: { openmfa: { condition: service_healthy } }
+    environment:
+      OPENMFA_DATABASE_URL: postgresql+psycopg://openmfa:${POSTGRES_PASSWORD}@db/openmfa
+      OPENMFA_SECRET_KEY: ${OPENMFA_SECRET_KEY:?set in .env}
+      OPENMFA_LDAP_PORT: "1389"
+      OPENMFA_LDAPS_PORT: ${OPENMFA_LDAPS_PORT:-1636}
+      OPENMFA_LDAP_TLS_CERT: /tls/tls.crt
+      OPENMFA_LDAP_TLS_KEY: /tls/tls.key
+      OPENMFA_LDAP_MAX_FAILURES_PER_IP: ${OPENMFA_LDAP_MAX_FAILURES_PER_IP:-20}
+    volumes: ["${OPENMFA_LDAP_TLS_DIR:-./deploy/ldap-proxy/tls}:/tls:ro"]
+    ports: ["${OPENMFA_LDAP_HOST_PORT:-389}:1389", "${OPENMFA_LDAPS_HOST_PORT:-636}:1636"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',1389),3).close()"]
+      interval: 30s
+      timeout: 5s
 
 volumes:
   dbdata:

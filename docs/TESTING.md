@@ -1,0 +1,60 @@
+# Testing
+
+Three layers. Run the first two before every PR; the third when you touch RADIUS code.
+
+## 1. Backend unit and integration tests
+
+```
+cd backend
+pip install -r requirements-dev.txt
+ruff check app tests scripts
+pytest -q
+```
+
+They use a scratch SQLite database and need no network, except for loopback sockets on `127.0.0.1`:
+
+- `tests/test_ldap_proxy.py` runs the LDAP proxy in a thread against an in-process fake directory (`tests/ldap_fake.py`) and talks to it with a real `ldap3` client, over plain LDAP, StartTLS and LDAPS. The throwaway certificates come from `tests/certs.py` and are created in a temporary directory for each run.
+- `tests/test_ldap_ber.py` covers the wire format and DN helpers; `tests/test_ldap_admin.py` the admin API.
+- `tests/test_backchannel_tls.py` delivers OIDC back-channel logout over real TLS to a loopback HTTPS server, with and without a trusted CA.
+- `tests/test_migration_0010.py` runs the Alembic upgrade, downgrade and re-upgrade in a subprocess.
+
+There is no live Active Directory or slapd test. The fake directory implements only what the proxy sends (bind, search with filters and paging).
+
+## 2. Browser tests (Playwright)
+
+```
+cd frontend
+npm ci
+npm run test:e2e:install     # once: downloads headless Chromium and its system libraries
+npm run test:e2e
+```
+
+Playwright starts two servers itself and fails fast if port 8765 or 4173 is already in use:
+
+- `backend/scripts/e2e_server.py` on port 8765: the real API with a fresh SQLite database, random secrets, throwaway certificates and seed data under `frontend/e2e/.run/` (recreated on every run, never committed). It also starts the LDAP proxy and a local HTTPS receiver for back-channel logout. It refuses to run unless `OPENMFA_E2E_DIR` is set and ends in `.run`, and it never uses a real database.
+- `vite preview` on port 4173: the built web app, forwarding `/api` to the API.
+
+Use `PYTHON=python npm run test:e2e` if your Python is called `python` (default `python3`).
+
+Every scenario runs four times: light and dark at 1280 px, and light and dark at 390 px (phone). Each run checks the theme, that a phone screen never scrolls sideways, and attaches full-page screenshots. Failures keep a trace; open it with `npx playwright show-trace`. In CI the HTML report is uploaded as an artifact when a run fails.
+
+| Spec | Covers |
+|---|---|
+| `saml-encryption.spec.ts` | SAML encrypted assertions: admin form behaviour, certificate errors, metadata import, an encrypted sign-in and the fail-closed page |
+| `oidc-backchannel.spec.ts` | Back-channel logout URI form and errors, audit of delivered and failed notices, disabling an app |
+| `portal-apps.spec.ts` | Portal Connected apps: list, sign out of all apps, disconnect |
+| `ldap-apps.spec.ts` | LDAP apps admin page: status card, create, validation, TLS warning, delete |
+
+Test names carry the project and a timestamp so the four runs never collide in the shared database. Back-channel delivery is asynchronous, so those tests poll the audit log for up to 20 seconds. The harness limits delivery to one attempt and resolves `*.e2e.test` host names to 127.0.0.1 (the address checks still run for every other host).
+
+## 3. Real FreeRADIUS test
+
+```
+sudo -E deploy/test/e2e_radius.sh
+```
+
+Needs Ubuntu with `freeradius`, `freeradius-rest` and `freeradius-utils`. Run it when you change `radius.py`, `authflow.py`, `otp.py` or `deploy/freeradius`. CI runs it in the `radius-e2e` job.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs: backend lint and tests, web build, **browser tests**, the FreeRADIUS end-to-end test, and the Docker image builds.

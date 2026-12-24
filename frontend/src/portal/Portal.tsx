@@ -95,7 +95,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
 
         <div className="card flush">
           {real.length === 0 ? <Empty icon="key" title="No sign-in methods yet">Add one to protect your account.</Empty> : (
-            <table className="t">
+            <div className="t-scroll"><table className="t">
               <tbody>
                 {real.map((c: any) => (
                   <tr key={c.id}>
@@ -123,7 +123,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </div>
 

@@ -5,13 +5,16 @@ background thread sends them after the commit. The logout token is minted at sen
 """
 import ipaddress
 import logging
+import os
 import re
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import certifi
 import httpx
 from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session
@@ -249,12 +252,55 @@ def enqueue(db: Session, client: m.OidcClient, sub: str, sid: str, username: str
     return True
 
 
+_ca_lock = threading.Lock()
+_ca_cache: dict[tuple[str, int], ssl.SSLContext] = {}
+_ca_logged: set[tuple[str, int]] = set()
+
+
+def _ca_unreadable(key: tuple[str, int], why: str) -> "BackchannelError":
+    with _ca_lock:
+        first = key not in _ca_logged
+        _ca_logged.add(key)
+    if first:
+        log.error("OPENMFA_BACKCHANNEL_CA_FILE %s could not be used (%s); back-channel logout notices fail until it is fixed", key[0], why)
+    return BackchannelError("The CA file could not be read.")
+
+
+def _verify() -> "ssl.SSLContext | bool":
+    """True (public roots) when OPENMFA_BACKCHANNEL_CA_FILE is empty. Otherwise an SSL context that trusts the public roots plus
+    the extra CA file (cached by path and modification time). Raises BackchannelError if the file cannot be used."""
+    path = (get_settings().backchannel_ca_file or "").strip()
+    if not path:
+        return True
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError as e:
+        raise _ca_unreadable((path, -1), type(e).__name__) from e
+    with _ca_lock:
+        ctx = _ca_cache.get(key)
+    if ctx is not None:
+        return ctx
+    try:
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        ctx.load_verify_locations(cafile=path)
+    except (OSError, ssl.SSLError) as e:
+        raise _ca_unreadable(key, type(e).__name__) from e
+    with _ca_lock:
+        _ca_cache.clear()
+        _ca_cache[key] = ctx
+    return ctx
+
+
 def _send(uri: str, token: str) -> tuple[bool, bool, str]:
     """POST the logout token to the RP. Returns (ok, retryable, error). Connects only to a vetted IP."""
     try:
         validate_uri(uri)
     except BackchannelError as e:
         return False, False, f"blocked: {e}"
+    try:
+        verify = _verify()
+    except BackchannelError:
+        return False, False, "CA file could not be read"
     p = urlsplit(uri)
     host = p.hostname or ""
     port = p.port or (443 if p.scheme == "https" else 80)
@@ -269,7 +315,7 @@ def _send(uri: str, token: str) -> tuple[bool, bool, str]:
     target = urlunsplit((p.scheme, netloc, p.path, p.query, ""))
     headers = {"Host": p.netloc, "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "OpenMFA"}
     try:
-        with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False, verify=True) as c:
+        with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False, verify=verify) as c:
             with c.stream("POST", target, content=urlencode({"logout_token": token}), headers=headers,
                           extensions={"sni_hostname": host}) as r:
                 code = r.status_code

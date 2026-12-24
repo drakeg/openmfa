@@ -5,6 +5,8 @@ Follow the Mad Mallard Development Standards (github.com/drakeg/madmallard-repos
 ## Layout
 - `backend/` FastAPI app (`app/`), tests (`tests/`), demo seed (`scripts/`)
 - `frontend/` React + Vite + TypeScript, one app: `/` portal, `/helpdesk`, `/admin`, `/authenticator`
+- `backend/app/ldap_proxy/` LDAP proxy validation server (own process)
+- `frontend/e2e/` Playwright browser tests; `backend/scripts/e2e_server.py` throwaway server for them
 - `deploy/freeradius/` FreeRADIUS image and config; `deploy/test/e2e_radius.sh` real RADIUS test
 
 ## Loop
@@ -12,11 +14,13 @@ Build → test → fix → repeat. Before a PR:
 ```
 cd backend && ruff check app tests scripts && pytest -q
 cd frontend && npm run build
+cd frontend && npm run test:e2e         # browser tests (first: npm run test:e2e:install); when touching the UI, SSO or the LDAP proxy pages
 sudo -E deploy/test/e2e_radius.sh     # when touching radius.py, authflow.py, otp.py or deploy/freeradius
 ```
 
 ## Rules
 - The RADIUS path must fail closed. Only `control:Response-Packet-Type = Access-Accept` may accept.
+- The LDAP proxy must fail closed too: only the explicit success branch of the bind may mark a connection as signed in; any error, timeout or exception leaves it anonymous.
 - Never store secrets in plain text; use `security.encrypt` / `lookup_hash`.
 - Every state-changing endpoint writes an audit event.
 - Keep PRs reviewable; update SPRINTS.md, BACKLOG.md and RELEASES.md with user-visible changes.

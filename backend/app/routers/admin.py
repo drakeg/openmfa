@@ -14,6 +14,8 @@ from .. import models as m
 from ..config import get_settings as get_app_settings
 from ..db import get_db
 from ..deps import client_ip, staff_user
+from ..ldap_proxy import service as ldap_service
+from ..ldap_proxy.protocol import normalize_bind_name, normalize_dn
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
 from ..services import audit, backchannel, directory, emergency, providers, pskc, settings_store, syslog
 from ..services import credentials as cs
@@ -56,7 +58,7 @@ def dashboard(db: Session = Depends(get_db), s=Depends(reader)):
     since = now - timedelta(days=14)
     rows = db.execute(
         select(m.AuditEvent.ts, m.AuditEvent.result, m.AuditEvent.method)
-        .where(m.AuditEvent.ts >= since, m.AuditEvent.action.in_(["radius_auth", "login"]))
+        .where(m.AuditEvent.ts >= since, m.AuditEvent.action.in_(["radius_auth", "login", "ldap_bind"]))
     ).all()
     days = {(since + timedelta(days=i + 1)).date().isoformat(): {"success": 0, "failure": 0} for i in range(14)}
     methods: dict[str, int] = {}
@@ -84,6 +86,7 @@ def dashboard(db: Session = Depends(get_db), s=Depends(reader)):
         "methods": methods, "top_failures": [{"username": u, "count": c} for u, c in top_fail],
         "push_denied_7d": fraud,
         "radius_clients": db.scalar(select(func.count(m.RadiusClient.id))) or 0,
+        "ldap_apps": db.scalar(select(func.count(m.LdapApp.id))) or 0,
     }
 
 
@@ -260,7 +263,7 @@ def crud(path: str, model, fields: list[str], secret_map: dict[str, str] | None 
 
     def apply(o, data):
         for k, v in data.items():
-            if k in ("id", "created_at", "last_sync_at", "last_sync_result"):
+            if k in ("id", "created_at", "last_sync_at", "last_sync_result", "last_used_at"):
                 continue
             if k in secret_map:
                 if v and v != "********":
@@ -347,6 +350,92 @@ def _group_guard(db: Session, g: m.Group, data: dict, creating: bool):
 crud("groups", m.Group, ["name", "description", "policy_id", "ldap_group_dn", "reply_attributes"], guard=_group_guard)
 crud("radius-clients", m.RadiusClient, ["name", "address", "nas_type", "description", "policy_id", "enabled", "created_at"],
      {"secret": "secret_enc"}, guard=_client_guard)
+LDAP_APP_FIELDS = ["name", "description", "enabled", "allowed_networks", "directory_id", "policy_id", "group_ids", "mfa_mode",
+                   "service_account_dns", "require_tls", "allow_search", "allow_user_search", "search_base_dn",
+                   "max_search_results", "created_at", "last_used_at"]
+
+
+def _ldap_app_guard(db: Session, a: m.LdapApp, data: dict, creating: bool):
+    import ipaddress
+
+    def bad(msg: str):
+        raise HTTPException(400, msg)
+
+    name = a.name.strip() if isinstance(a.name, str) else ""
+    if not 1 <= len(name) <= 100:
+        bad("Name is required")
+    a.name = name
+    if not isinstance(a.description, str) or len(a.description) > 300:
+        bad("Invalid value for description")
+
+    nets = a.allowed_networks
+    if not isinstance(nets, list) or not nets:
+        bad("Add at least one client IP address or CIDR range")
+    if len(nets) > 50:
+        bad("Invalid network: at most 50 entries are allowed")
+    cleaned = []
+    for x in nets:
+        try:
+            if not isinstance(x, str):
+                raise ValueError
+            ipaddress.ip_network(x.strip(), strict=False)
+        except ValueError:
+            bad(f"Invalid network: {x}")
+        cleaned.append(x.strip())
+    a.allowed_networks = cleaned
+
+    d = db.get(m.Directory, a.directory_id) if isinstance(a.directory_id, int) and not isinstance(a.directory_id, bool) else None
+    if d is None or d.kind not in ("ad", "ldap"):
+        bad("Choose an Active Directory or LDAP directory")
+    if a.policy_id is not None and (not isinstance(a.policy_id, int) or isinstance(a.policy_id, bool) or db.get(m.Policy, a.policy_id) is None):
+        bad("Unknown policy")
+
+    gids = a.group_ids
+    if not isinstance(gids, list) or any(not isinstance(g, int) or isinstance(g, bool) for g in gids):
+        bad("Unknown group")
+    gids = list(dict.fromkeys(gids))
+    if gids and db.scalar(select(func.count(m.Group.id)).where(m.Group.id.in_(gids))) != len(gids):
+        bad("Unknown group")
+    a.group_ids = gids
+
+    if a.mfa_mode not in m.LDAP_MFA_MODES:
+        bad("Invalid second-factor mode")
+
+    accounts = a.service_account_dns
+    if not isinstance(accounts, list) or len(accounts) > 20:
+        bad("Invalid service account: at most 20 entries are allowed")
+    seen: dict[str, str] = {}
+    for x in accounts:
+        if not isinstance(x, str) or not 1 <= len(x.strip()) <= 500 or normalize_bind_name(x.strip()) is None:
+            bad(f"Invalid service account: {x}")
+        seen.setdefault(x.strip().lower(), x.strip())
+    a.service_account_dns = list(seen.values())
+
+    base = a.search_base_dn
+    if not isinstance(base, str):
+        bad("Search base must be a DN, e.g. ou=People,dc=example,dc=com")
+    base = base.strip()
+    if base and normalize_dn(base) is None:
+        bad("Search base must be a DN, e.g. ou=People,dc=example,dc=com")
+    a.search_base_dn = base
+
+    n = a.max_search_results
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 10000:
+        bad("Max search results must be between 1 and 10000")
+
+    for f in ("enabled", "require_tls", "allow_search", "allow_user_search"):
+        if not isinstance(getattr(a, f), bool):
+            bad(f"Invalid value for {f}")
+
+
+crud("ldap-apps", m.LdapApp, LDAP_APP_FIELDS, guard=_ldap_app_guard)
+
+
+@router.get("/ldap-proxy/status")
+def ldap_proxy_status(db: Session = Depends(get_db), s=Depends(reader)):
+    return ldap_service.read_status(db)
+
+
 crud("directories", m.Directory, ["name", "kind", "url", "start_tls", "verify_tls", "bind_dn", "base_dn", "user_filter", "sync_filter",
                                   "username_attr", "email_attr", "phone_attr", "display_attr", "required_group_dn", "auto_provision",
                                   "enabled", "priority", "sync_interval_minutes", "last_sync_at", "last_sync_result"], {"bind_password": "bind_password_enc"})

@@ -9,6 +9,7 @@ import { Can, staffCtx, useStaff } from "../staff/ctx";
 import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
 import { Badge, BulkBar, CheckAll, CheckOne, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Sort, SortTh, sortRows, Status, useSelection, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
 import { EditModal, FormFields, Spec } from "./Form";
+import LdapApps from "./LdapApps";
 import SsoApps from "./SsoApps";
 
 const NAV: NavItem[] = [
@@ -20,6 +21,7 @@ const NAV: NavItem[] = [
   { to: "/admin/policies", label: "Policies", icon: "policy", section: "Access" },
   { to: "/admin/radius", label: "RADIUS clients", icon: "server", section: "Access" },
   { to: "/admin/apps", label: "Apps (single sign-on)", icon: "key", section: "Access" },
+  { to: "/admin/ldap", label: "LDAP apps", icon: "server", section: "Access" },
   { to: "/admin/reports", label: "Reports", icon: "chart", section: "Monitoring" },
   { to: "/admin/audit", label: "Audit log", icon: "log", section: "Monitoring" },
   { to: "/admin/staff", label: "Staff accounts", icon: "lock", section: "System", minRole: "admin" },
@@ -45,6 +47,7 @@ export default function Admin() {
               <Route path="policies" element={<Policies />} />
               <Route path="radius" element={<RadiusClients />} />
               <Route path="apps" element={<SsoApps />} />
+              <Route path="ldap" element={<LdapApps />} />
               <Route path="audit" element={<Audit />} />
               <Route path="reports" element={<Reports base="/admin" />} />
               <Route path="staff" element={<StaffAccounts />} />

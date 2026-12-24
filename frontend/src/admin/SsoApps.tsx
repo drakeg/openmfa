@@ -48,7 +48,7 @@ export default function SsoApps() {
         </div>
       )}
       <div className="card flush">
-        <table className="t">
+        <div className="t-scroll"><table className="t">
           <thead><tr><th>App</th><th>Client ID</th><th>Who can sign in</th><th>Last sign-in</th><th /></tr></thead>
           <tbody>{!list.data && <SkeletonRows cols={5} />}{list.data?.apps.map((a) => (
             <tr key={a.id}>
@@ -65,7 +65,7 @@ export default function SsoApps() {
               </td>
             </tr>
           ))}</tbody>
-        </table>
+        </table></div>
         {list.data?.apps.length === 0 && <Empty icon="layers" title="No OpenID Connect apps">Add one to let users sign in to it with OpenMFA.</Empty>}
       </div>
       <SamlApps />

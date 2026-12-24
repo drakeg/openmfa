@@ -1,5 +1,13 @@
 # Releases
 
+## Unreleased — Sprint 7
+- LDAP proxy: apps that can only sign users in with an LDAP bind now get MFA. The proxy checks the password with your Active Directory or LDAP server, then the second factor (password followed by the code, or password alone for a push). Start it with `docker compose --profile ldap up -d`; see docs/LDAP_PROXY.md
+- New admin page **LDAP apps** to register apps by client address, with a proxy status card
+- New setting `OPENMFA_BACKCHANNEL_CA_FILE` lets back-channel logout trust an internal certificate authority
+- The openmfa container now has a health check
+- The portal, SSO and SAML admin pages no longer scroll sideways on phones
+- Docker Compose now passes `OPENMFA_BACKCHANNEL_ALLOW_PRIVATE` and `OPENMFA_BACKCHANNEL_CA_FILE` to the openmfa container
+
 ## Unreleased — Sprint 6
 - SAML apps can receive encrypted assertions (opt-in per app; AES-256-GCM and RSA-OAEP-SHA-256), with an optional separate encryption certificate; sign-in is refused, not sent in the clear, if the certificate is invalid or expired
 - OpenID Connect apps can be notified when a user signs out (back-channel logout): per-app address, session ID (`sid`) in ID tokens, background delivery with retries

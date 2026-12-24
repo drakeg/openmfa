@@ -9,3 +9,7 @@ frontend/dist/
 backend/static/
 .venv/
 *.tsbuildinfo
+frontend/e2e/.run/
+frontend/playwright-report/
+frontend/test-results/
+deploy/ldap-proxy/tls/
