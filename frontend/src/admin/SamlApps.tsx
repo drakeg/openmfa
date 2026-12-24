@@ -31,7 +31,7 @@ export default function SamlApps() {
 
   return (
     <>
-      <div className="row" style={{ justifyContent: "space-between", margin: "28px 0 12px" }}>
+      <div className="row wrap" style={{ justifyContent: "space-between", margin: "28px 0 12px" }}>
         <div><h2 style={{ margin: 0 }}>SAML apps</h2><div className="small muted">For apps that support SAML 2.0 instead of OpenID Connect.</div></div>
         <Can role="admin"><button className="btn primary" onClick={() => setEdit({ name: "", entity_id: "", acs_url: "", nameid_format: "email", sign_response: true, group_ids: [], enabled: true, sp_cert: "", require_signed_requests: false, slo_url: "", slo_binding: "redirect", encrypt_assertions: false, sp_encryption_cert: "" })}>Add SAML app</button></Can>
       </div>
@@ -45,7 +45,7 @@ export default function SamlApps() {
             <div>Single logout URL (Redirect or POST)<div className="mono">{idp.slo_url}</div></div>
             <div>Certificate SHA-256 fingerprint<div className="mono" style={{ wordBreak: "break-all" }}>{idp.fingerprint}</div></div>
           </div>
-          <div className="row">
+          <div className="row wrap">
             <a className="btn sm" href={idp.metadata_url} download="openmfa-idp-metadata.xml">Download metadata</a>
             <button className="btn sm" onClick={() => setShowCert(!showCert)}>{showCert ? "Hide" : "Show"} signing certificate</button>
             {showCert && <button className="btn sm" onClick={() => copy(`-----BEGIN CERTIFICATE-----\n${idp.certificate.match(/.{1,64}/g)?.join("\n")}\n-----END CERTIFICATE-----\n`)}>Copy as PEM</button>}
