@@ -122,3 +122,23 @@ Verified: `ruff check` clean, `pytest -q` 506 passed on SQLite and again on Post
 Limitations
 - Not tested against a live Active Directory
 - Attempt slots are per proxy process, and the portal and RADIUS do not have them yet (backlog 18)
+
+## Sprint 9 — Parallel sign-ins (2026-12-25)
+
+Delivered: backlog 18
+- ✅ Attempt slots in the database (`services/attempts.py`), shared by all API workers and the LDAP proxy. Parallel guesses on the portal, RADIUS and LDAP together cannot pass the lockout threshold
+- ✅ The portal's and staff consoles' per-address limit counts attempts that are still being checked
+- ✅ Portal and RADIUS re-check lock and status when a sign-in succeeds, including push, passkey, remembered device, grace and emergency mode
+
+Also delivered
+- ✅ Staff consoles: same limits; the 10-failure lock now also covers the code and passkey step
+- ✅ One-time codes (app, token, SMS, voice, backup, temporary, staff) and push approvals sign in once, also when used twice at the same moment
+- ✅ RADIUS challenges end after a sign-in, and rounds are counted in the database
+- ✅ Limits on push requests that were not approved and on codes sent, 5 per user in 10 minutes each (`OPENMFA_MAX_PUSH_PROMPTS`, `OPENMFA_MAX_CODES_SENT`)
+- ✅ Wrong codes while enrolling a phone number are counted; undelivered codes are reported instead of failing with a server error
+
+Verified: `ruff check` clean, `pytest -q` 542 passed on SQLite and again on PostgreSQL (36 new), frontend build passes, `deploy/test/e2e_radius.sh` passes. Migration 0011 upgrade, downgrade and re-upgrade are tested.
+
+Limitations
+- The LDAP proxy's per-address limit counts parallel binds per proxy process (backlog 20)
+- Unknown usernames have no account to lock; only the per-address limit applies, and RADIUS has none

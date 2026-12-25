@@ -13,7 +13,7 @@ from .. import models as m
 from ..config import get_settings
 from ..security import encrypt, lookup_hash, numeric_code, random_token, serial
 from . import authflow, providers, settings_store
-from .otp import create_oob, verify_oath, verify_oob
+from .otp import create_oob, lock_user, verify_oath, verify_oob
 
 PREFIX = {m.CRED_WEBAUTHN: "OMPK", m.CRED_TOTP: "OMSW", m.CRED_HARDWARE: "OMHW", m.CRED_SMS: "OMSM", m.CRED_VOICE: "OMVC", m.CRED_PUSH: "OMPU", m.CRED_BACKUP: "OMBK"}
 LABEL = {
@@ -106,13 +106,22 @@ def begin_phone(db: Session, user: m.User, typ: str, phone: str, name: str, enfo
     phone = "".join(ch for ch in phone if ch.isdigit() or ch == "+")
     if len(phone) < 8:
         raise HTTPException(400, "Enter a full phone number including country code, e.g. +15551234567")
+    if enforce_policy:
+        try:
+            authflow.check_code_limit(db, user)
+        except authflow.TooManyPrompts as e:
+            raise HTTPException(429, str(e)) from e
     purge_pending(db, user)
     c = _new(db, user, typ, name or LABEL[typ], phone=phone)
     code = numeric_code(6)
-    create_oob(db, user, c, code, minutes=10)
+    ch = create_oob(db, user, c, code, minutes=10)
+    db.commit()  # nothing stays locked while the provider is contacted
     try:
         (providers.send_voice if typ == m.CRED_VOICE else providers.send_sms)(db, phone, code)
     except providers.DeliveryError as e:
+        db.delete(ch)
+        user.credentials.remove(c)  # deletes it (delete-orphan)
+        db.commit()
         raise HTTPException(502, f"Could not deliver the code: {e}") from e
     return {"credential": serialize(c)}
 
@@ -121,8 +130,10 @@ def confirm_phone(db: Session, user: m.User, cred_id: int, code: str) -> m.Crede
     c = _owned(db, user, cred_id)
     if c.type not in (m.CRED_SMS, m.CRED_VOICE) or c.status != "pending":
         raise HTTPException(400, "Nothing to confirm")
+    lock_user(db, user)
     ch = verify_oob(db, user, code)
     if not ch or ch.credential_id != c.id:
+        db.commit()  # keep the attempt count, which limits the guesses per code
         raise HTTPException(400, "That code didn't match")
     c.status = "active"
     if not user.phone:

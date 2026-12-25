@@ -8,14 +8,19 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session, object_session
 
 from .. import models as m
+from ..config import get_settings
 from ..db import SessionLocal
 from ..security import numeric_code, random_token, verify_password
 from . import audit, directory, providers
-from .otp import create_oob
+from .otp import create_oob, lock_user
+
+PROMPT_WINDOW = timedelta(minutes=10)
+OOB_MINUTES = 5
+UNLIMITED_PUSH = ("helpdesk", "test")  # started by staff, or by a user who is already signed in
 
 
 def default_policy(db: Session) -> m.Policy:
@@ -49,10 +54,17 @@ def find_user(db: Session, username: str) -> m.User | None:
 def is_locked(user: m.User) -> bool:
     if not user.locked:
         return False
-    if user.locked_until and m.utcnow() >= user.locked_until:
-        user.locked, user.locked_until, user.failed_attempts = False, None, 0
+    now = m.utcnow()
+    if not user.locked_until or now < user.locked_until:
+        return True
+    db = object_session(user)
+    if db is None:
         return False
-    return True
+    # Clear the expired lock only if it is still that lock: a parallel attempt may have cleared it already and failed since.
+    db.execute(update(m.User).where(m.User.id == user.id, m.User.locked.is_(True), m.User.locked_until <= now)
+               .values(locked=False, locked_until=None, failed_attempts=0).execution_options(synchronize_session=False))
+    db.refresh(user, ["failed_attempts", "locked", "locked_until"])
+    return user.locked
 
 
 def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None:
@@ -71,13 +83,8 @@ def register_failure(db: Session, user: m.User, policy: m.Policy, **ctx) -> None
         notify.alert("user_locked", f"User locked: {user.username}", f"{user.username} was locked after {user.failed_attempts} failed attempts (source {ctx.get('source_ip', '') or 'unknown'}).")
 
 
-def register_success(user: m.User) -> None:
-    user.failed_attempts = 0
-    user.last_auth_at = m.utcnow()
-
-
 def claim_success(db: Session, user: m.User) -> bool:
-    """register_success, but only if the account is still active and unlocked at this moment. False means the sign-in must be refused:
+    """Record a successful sign-in, but only if the account is still active and unlocked at this moment. False means the sign-in must be refused:
     the user was locked or disabled while this attempt was being checked (or while a push was waiting)."""
     db.flush()
     now = m.utcnow()
@@ -145,20 +152,62 @@ def grace_allows(policy: m.Policy) -> bool:
 
 # ---------- out-of-band codes ----------
 
-def send_oob(db: Session, user: m.User, cred: m.Credential) -> None:
+class TooManyPrompts(Exception):
+    """The user was sent too many push requests or codes. The message can be shown to the user."""
+
+
+def check_code_limit(db: Session, user: m.User) -> None:
+    """Raises TooManyPrompts. Holds the user's row until commit, so parallel requests cannot pass the limit together."""
+    limit = get_settings().max_codes_sent
+    if not limit:
+        return
+    lock_user(db, user)
+    # codes live for OOB_MINUTES, so this is every code sent in the last PROMPT_WINDOW
+    since = m.utcnow() - PROMPT_WINDOW + timedelta(minutes=OOB_MINUTES)
+    sent = db.scalar(select(func.count(m.OtpChallenge.id)).where(m.OtpChallenge.user_id == user.id, m.OtpChallenge.expires_at > since)) or 0
+    if sent >= limit:
+        raise TooManyPrompts("Too many codes were sent. Try again in 10 minutes, or use another method.")
+
+
+def send_oob(db: Session, user: m.User, cred: m.Credential, limit: bool = True) -> None:
+    """Send a code by text message or voice call. Commits before sending, so no row stays locked while the provider is contacted.
+    Raises TooManyPrompts (unless limit is False: help desk) or providers.DeliveryError."""
+    if limit:
+        check_code_limit(db, user)
     code = numeric_code(6)
-    create_oob(db, user, cred, code)
-    if cred.type == m.CRED_VOICE:
-        providers.send_voice(db, cred.phone or user.phone, code)
-    else:
-        providers.send_sms(db, cred.phone or user.phone, code)
+    ch = create_oob(db, user, cred, code, minutes=OOB_MINUTES)
+    db.commit()
+    try:
+        if cred.type == m.CRED_VOICE:
+            providers.send_voice(db, cred.phone or user.phone, code)
+        else:
+            providers.send_sms(db, cred.phone or user.phone, code)
+    except providers.DeliveryError:
+        db.delete(ch)  # never arrived: does not count
+        db.commit()
+        raise
 
 
 # ---------- push ----------
 
+def _check_push_limit(db: Session, user: m.User) -> None:
+    limit = get_settings().max_push_prompts
+    if not limit:
+        return
+    lock_user(db, user)
+    rows = db.scalars(select(m.PushRequest).where(m.PushRequest.user_id == user.id, m.PushRequest.created_at > m.utcnow() - PROMPT_WINDOW,
+                                                  m.PushRequest.status.not_in(("approved", "consumed")))).all()
+    if sum(1 for r in rows if r.context.get("type") not in UNLIMITED_PUSH) >= limit:
+        raise TooManyPrompts("Too many push requests. Try again in 10 minutes, or use another method.")
+
+
 def create_push(db: Session, user: m.User, context: dict, timeout: int, number_match: bool = False) -> m.PushRequest:
     """Create a push request and notify the user's devices. With number_match the user must tap the
-    number shown at sign-in; the phone only gets the three choices, never the answer."""
+    number shown at sign-in; the phone only gets the three choices, never the answer.
+
+    Raises TooManyPrompts when too many recent sign-in requests were not approved (someone may have the password)."""
+    if context.get("type") not in UNLIMITED_PUSH:
+        _check_push_limit(db, user)
     pr = m.PushRequest(id=random_token(16), user_id=user.id, context=context, expires_at=m.utcnow() + timedelta(seconds=timeout))
     if number_match:
         nums = secrets.SystemRandom().sample(range(10, 100), 3)
@@ -173,22 +222,36 @@ def create_push(db: Session, user: m.User, context: dict, timeout: int, number_m
     return pr
 
 
+def _move_push(db: Session, push_id: str, old: str, new: str) -> bool:
+    """Change the status only if it is still `old`. True for exactly one of several parallel callers."""
+    return db.execute(update(m.PushRequest).where(m.PushRequest.id == push_id, m.PushRequest.status == old).values(status=new)
+                      .execution_options(synchronize_session=False)).rowcount == 1
+
+
+def consume_push(db: Session, push_id: str) -> bool:
+    """Use an approval. An approval signs in once; False means another request has used it."""
+    return _move_push(db, push_id, "approved", "consumed")
+
+
 def wait_push(push_id: str, timeout: int) -> str:
-    """Block until the push is answered or times out. Uses a fresh session to see other commits."""
+    """Block until the push is answered or times out. "approved" is returned once per push; after that it is "consumed".
+    Uses a fresh session to see other commits."""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         with SessionLocal() as s:
-            pr = s.get(m.PushRequest, push_id)
-            if pr and pr.status != "pending":
-                return pr.status
+            status = s.scalar(select(m.PushRequest.status).where(m.PushRequest.id == push_id)) or "expired"
+            if status == "pending" and time.monotonic() >= deadline:
+                if _move_push(s, push_id, "pending", "expired"):
+                    s.commit()
+                    return "expired"
+                s.rollback()
+                continue  # answered at the last moment
+            if status == "approved":
+                status = "approved" if consume_push(s, push_id) else "consumed"
+                s.commit()
+            if status != "pending":
+                return status
         time.sleep(0.5)
-    with SessionLocal() as s:
-        pr = s.get(m.PushRequest, push_id)
-        if pr and pr.status == "pending":
-            pr.status = "expired"
-            s.commit()
-            return "expired"
-        return pr.status if pr else "expired"
 
 
 def load_public_key(pem_or_b64: str):

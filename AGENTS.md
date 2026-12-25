@@ -22,7 +22,8 @@ sudo -E deploy/test/e2e_radius.sh     # when touching radius.py, authflow.py, ot
 ## Rules
 - The RADIUS path must fail closed. Only `control:Response-Packet-Type = Access-Accept` may accept.
 - The LDAP proxy must fail closed too: only the explicit success branch of the bind may mark a connection as signed in; any error, timeout or exception leaves it anonymous.
-- Sign-in attempt limits must hold under parallel requests: change `failed_attempts` with `authflow.register_failure` / `claim_success`, and in the LDAP proxy release an attempt slot only after the result is committed.
+- Sign-in attempt limits must hold under parallel requests: change `failed_attempts` with `authflow.register_failure` / `claim_success`, check a password or code only while holding a slot from `services/attempts.py`, and release it only after the result is committed.
+- One-time things (codes, push approvals, challenges) are used up with a conditional UPDATE or under `otp.lock_user`, never by read-then-write.
 - Never store secrets in plain text; use `security.encrypt` / `lookup_hash`.
 - Every state-changing endpoint writes an audit event.
 - Keep PRs reviewable; update SPRINTS.md, BACKLOG.md and RELEASES.md with user-visible changes.

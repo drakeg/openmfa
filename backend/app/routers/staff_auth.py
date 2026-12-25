@@ -1,14 +1,17 @@
 """Sign-in for help desk and administrator consoles. Staff MFA (TOTP) is mandatory."""
+import time
+from contextlib import contextmanager
+
 import pyotp
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..config import get_settings
 from ..db import get_db
-from ..deps import check_ip_rate, client_ip, staff_user
+from ..deps import busy, client_ip, ip_attempt, staff_user
 from ..security import (
     ct_equal,
     decrypt,
@@ -19,7 +22,7 @@ from ..security import (
     read_session,
     verify_password,
 )
-from ..services import audit, notify, settings_store, webauthn_svc
+from ..services import attempts, audit, notify, settings_store, webauthn_svc
 from ..services.credentials import qr
 
 router = APIRouter(prefix="/api/staff", tags=["staff-auth"])
@@ -39,39 +42,79 @@ def staff_dict(s: m.StaffUser) -> dict:
     return {"id": s.id, "username": s.username, "display_name": s.display_name or s.username, "role": s.role, "email": s.email, "must_change_password": s.must_change_password}
 
 
-def _verify_totp(s: m.StaffUser, code: str) -> bool:
-    totp = pyotp.TOTP(decrypt(s.totp_secret_enc))
-    import time
+MAX_FAILURES = 10  # then locked until a super admin sets a new password
 
+
+def _verify_totp(db: Session, s: m.StaffUser, code: str) -> bool:
+    totp = pyotp.TOTP(decrypt(s.totp_secret_enc))
     now = int(time.time() // 30)
     for step in (now - 1, now, now + 1):
         if step > s.totp_last_step and ct_equal(totp.generate_otp(step), code.strip()):
-            s.totp_last_step = step
-            return True
+            # conditional, so the same code cannot be used by two parallel requests
+            return db.execute(update(m.StaffUser).where(m.StaffUser.id == s.id, m.StaffUser.totp_last_step < step).values(totp_last_step=step)
+                              .execution_options(synchronize_session=False)).rowcount == 1
     return False
+
+
+@contextmanager
+def _staff_attempt(db: Session, s: m.StaffUser, ip: str):
+    """Hold an attempt slot for one guess at this account. Yields False if it is locked or disabled: check nothing and refuse."""
+    def failures() -> int:
+        db.refresh(s)
+        return s.failed_attempts
+
+    try:
+        slot = attempts.enter(db, f"staff:{s.id}", failures, MAX_FAILURES)
+    except attempts.LimitReached:
+        slot = None
+    except attempts.Busy as e:
+        _event(db, s.username, ip, "info", detail=attempts.BUSY)
+        db.commit()
+        raise busy() from e
+    if slot is None:
+        yield False
+        return
+    with slot:
+        yield s.active
+
+
+def _event(db: Session, username: str, ip: str, result: str = "success", method: str = "", detail: str = "") -> None:
+    audit.record(db, "admin", "staff_login", result=result, actor_type="staff", actor=username, source_ip=ip, method=method, detail=detail)
+
+
+def _failed(db: Session, s: m.StaffUser | None, username: str, ip: str, detail: str, method: str = "") -> None:
+    if s:  # counted in the database: parallel failures must each add one
+        db.execute(update(m.StaffUser).where(m.StaffUser.id == s.id).values(failed_attempts=m.StaffUser.failed_attempts + 1)
+                   .execution_options(synchronize_session=False))
+    _event(db, username, ip, "failure", method, detail)
+    db.commit()
 
 
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("staff_login",))
-    s = db.scalar(select(m.StaffUser).where(m.StaffUser.username == body.username.strip()))
-    if not s or not s.active or s.failed_attempts >= 10 or not verify_password(body.password, s.password_hash):
-        if s:
-            s.failed_attempts += 1
-        audit.record(db, "admin", "staff_login", result="failure", actor_type="staff", actor=body.username, source_ip=ip, detail="bad password or locked")
-        db.commit()
+
+    def refuse(s: m.StaffUser | None) -> HTTPException:
+        _failed(db, s, body.username, ip, "bad password or locked")
         notify.alert("staff_login_failed", "Failed staff sign-in", f"Failed sign-in to the OpenMFA consoles as '{body.username}' from {ip}.")
-        raise HTTPException(401, "Incorrect username or password")
-    ticket = make_session(str(s.id), "staff-mfa", minutes=5)
-    if not s.mfa_enrolled:
-        if not s.totp_secret_enc:
-            s.totp_secret_enc = encrypt(pyotp.random_base32(32))
-            db.commit()
-        secret = decrypt(s.totp_secret_enc)
-        uri = pyotp.TOTP(secret).provisioning_uri(name=s.username, issuer_name=f"{get_settings().issuer} Admin")
-        return {"enroll_required": True, "ticket": ticket, "secret": secret, "qr": qr(uri)}
-    return {"mfa_required": True, "ticket": ticket, "passkey": bool(s.passkeys)}
+        return HTTPException(401, "Incorrect username or password")
+
+    with ip_attempt(db, ip, "staff_login"):
+        s = db.scalar(select(m.StaffUser).where(m.StaffUser.username == body.username.strip()))
+        if not s:
+            raise refuse(None)
+        with _staff_attempt(db, s, ip) as allowed:
+            if not allowed or not verify_password(body.password, s.password_hash):
+                raise refuse(s)
+        ticket = make_session(str(s.id), "staff-mfa", minutes=5)
+        if not s.mfa_enrolled:
+            if not s.totp_secret_enc:
+                s.totp_secret_enc = encrypt(pyotp.random_base32(32))
+                db.commit()
+            secret = decrypt(s.totp_secret_enc)
+            uri = pyotp.TOTP(secret).provisioning_uri(name=s.username, issuer_name=f"{get_settings().issuer} Admin")
+            return {"enroll_required": True, "ticket": ticket, "secret": secret, "qr": qr(uri)}
+        return {"mfa_required": True, "ticket": ticket, "passkey": bool(s.passkeys)}
 
 
 @router.post("/login/verify")
@@ -80,23 +123,30 @@ def verify(body: VerifyIn, request: Request, db: Session = Depends(get_db)):
     if not claims:
         raise HTTPException(401, "Sign-in expired, start again")
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("staff_login",))
-    s = db.get(m.StaffUser, int(claims["sub"]))
-    if not s or not s.active or not _verify_totp(s, body.code):
-        if s:
-            s.failed_attempts += 1
-        audit.record(db, "admin", "staff_login", result="failure", actor_type="staff", actor=s.username if s else "", source_ip=ip, detail="bad MFA code")
+    with ip_attempt(db, ip, "staff_login"):
+        s = db.get(m.StaffUser, int(claims["sub"]))
+        if not s:
+            _failed(db, None, "", ip, "bad MFA code")
+            raise HTTPException(401, "Invalid code")
+        with _staff_attempt(db, s, ip) as allowed:
+            if not allowed or not _verify_totp(db, s, body.code):
+                _failed(db, s, s.username, ip, "bad MFA code")
+                raise HTTPException(401, "Invalid code")
+            return _signed_in(db, s, ip, "totp", mfa_enrolled=True)
+
+
+def _signed_in(db: Session, s: m.StaffUser, ip: str, method: str, **values) -> dict:
+    """Refuses if the account was locked or disabled while the attempt was being checked."""
+    db.flush()
+    done = db.execute(update(m.StaffUser).where(m.StaffUser.id == s.id, m.StaffUser.active.is_(True), m.StaffUser.failed_attempts < MAX_FAILURES)
+                      .values(failed_attempts=0, last_login_at=m.utcnow(), **values).execution_options(synchronize_session=False))
+    if done.rowcount != 1:
+        _event(db, s.username, ip, "failure", method, "locked or disabled")
         db.commit()
-        raise HTTPException(401, "Invalid code")
-    s.mfa_enrolled = True
-    return _signed_in(db, s, ip, "totp")
-
-
-def _signed_in(db: Session, s: m.StaffUser, ip: str, method: str) -> dict:
-    s.failed_attempts = 0
-    s.last_login_at = m.utcnow()
-    audit.record(db, "admin", "staff_login", actor_type="staff", actor=s.username, source_ip=ip, method=method)
+        raise HTTPException(401, "Sign-in expired, start again")
+    _event(db, s.username, ip, method=method)
     db.commit()
+    db.refresh(s)
     return {"token": make_session(str(s.id), "staff", {"role": s.role}), "staff": staff_dict(s)}
 
 
@@ -122,14 +172,13 @@ def login_webauthn_begin(body: TicketIn, db: Session = Depends(get_db)):
 @router.post("/login/webauthn/finish")
 def login_webauthn_finish(body: TicketIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("staff_login",))
-    s = _ticket_staff(db, body.ticket)
-    if not webauthn_svc.staff_verify_authentication(s, body.wa_ticket, body.credential or {}):
-        s.failed_attempts += 1
-        audit.record(db, "admin", "staff_login", result="failure", actor_type="staff", actor=s.username, source_ip=ip, method="webauthn", detail="passkey verification failed")
-        db.commit()
-        raise HTTPException(401, "That passkey didn't work. Try again or use your authenticator code.")
-    return _signed_in(db, s, ip, "webauthn")
+    with ip_attempt(db, ip, "staff_login"):
+        s = _ticket_staff(db, body.ticket)
+        with _staff_attempt(db, s, ip) as allowed:
+            if not allowed or not webauthn_svc.staff_verify_authentication(s, body.wa_ticket, body.credential or {}):
+                _failed(db, s, s.username, ip, "passkey verification failed", "webauthn")
+                raise HTTPException(401, "That passkey didn't work. Try again or use your authenticator code.")
+            return _signed_in(db, s, ip, "webauthn")
 
 
 @router.get("/me")

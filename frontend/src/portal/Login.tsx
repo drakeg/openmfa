@@ -96,7 +96,15 @@ function MfaStep({ step, username, onDone, onBack }: { step: Step; username: str
         setPushing(true);
         setNumber(r.number ?? null);
         timer.current = window.setInterval(async () => {
-          const s = await api(`/api/portal/login/push/${r.push_id}?ticket=${encodeURIComponent(step.ticket!)}&remember=${remember}`);
+          let s: any;
+          try {
+            s = await api(`/api/portal/login/push/${r.push_id}?ticket=${encodeURIComponent(step.ticket!)}&remember=${remember}`);
+          } catch (e: any) { // for example: the account was locked while the request was waiting
+            window.clearInterval(timer.current);
+            setPushing(false);
+            setErr(e.message);
+            return;
+          }
           if (s.status === "approved") { window.clearInterval(timer.current); finish(s, username, onDone); }
           else if (s.status !== "pending") { window.clearInterval(timer.current); setPushing(false); setErr(s.status === "denied" ? "The request was denied on your device." : "The request expired. Try again."); }
         }, 1500);

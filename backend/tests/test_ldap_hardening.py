@@ -33,7 +33,7 @@ from app.db import SessionLocal
 from app.ldap_proxy import ProxyConfig, ber, protocol, run_in_thread, service
 from app.ldap_proxy.gate import AttemptGate
 from app.ldap_proxy.upstream import Upstream
-from app.services import authflow, directory
+from app.services import attempts, authflow, directory
 
 p = protocol
 
@@ -114,7 +114,9 @@ def test_parallel_guesses_cannot_pass_the_lockout_threshold(env, slow_directory)
     assert len(slow_directory) == 3  # the threshold, not the number of connections
     assert _user(u.id).locked and _user(u.id).failed_attempts == 3
     assert all(r.result == "failure" for r in binds(app))
-    assert service.USER_GATE.inflight(u.id) == 0 and service.IP_GATE.inflight("127.0.0.1") == 0
+    with SessionLocal() as db:
+        assert attempts.inflight(db, attempts.user_key(u.id)) == 0
+    assert service.IP_GATE.inflight("127.0.0.1") == 0
 
 
 def test_parallel_guesses_cannot_pass_the_address_limit(env, slow_directory, monkeypatch):
@@ -138,10 +140,9 @@ def test_an_attempt_that_cannot_get_a_slot_is_busy_and_audited(env, slow_directo
         held.release()
     assert (one_bind_row(app).result, slow_directory) == ("info", [])
     monkeypatch.setattr(get_settings(), "ldap_max_failures_per_ip", 20)
-    held = [service.USER_GATE.enter(u.id) for _ in range(5)]
-    try:
+    with SessionLocal() as db:
+        held = [attempts._enter(db, attempts.user_key(u.id)) for _ in range(5)]  # another process holds the slots
         assert do_bind(connect(env), u.username, u.password + u.code()) == 51
-    finally:
         for s in held:
             s.release()
     assert binds(app)[-1].detail == service.USER_BUSY and slow_directory == []

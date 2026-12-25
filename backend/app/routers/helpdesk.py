@@ -193,7 +193,7 @@ def verify_identity(uid: int, body: VerifyIn, request: Request, db: Session = De
     if body.method not in (m.CRED_SMS, m.CRED_VOICE) or not creds:
         raise HTTPException(400, "User has no credential for that method")
     try:
-        authflow.send_oob(db, u, creds[0])
+        authflow.send_oob(db, u, creds[0], limit=False)
     except providers.DeliveryError as e:
         raise HTTPException(502, str(e)) from e
     _log(db, s, request, "identity_code_sent", u, method=body.method)
@@ -208,8 +208,7 @@ def push_status(uid: int, push_id: str, request: Request, db: Session = Depends(
         raise HTTPException(404)
     if pr.status == "pending" and pr.expires_at < m.utcnow():
         pr.status = "expired"
-    if pr.status == "approved" and pr.context.get("type") == "helpdesk":
-        pr.status = "consumed"
+    if pr.status == "approved" and pr.context.get("type") == "helpdesk" and authflow.consume_push(db, pr.id):
         _log(db, s, request, "identity_verified", _user(db, uid), method="push")
         db.commit()
         return {"status": "approved"}

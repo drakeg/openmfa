@@ -7,18 +7,19 @@ Response contract: always HTTP 200 with rlm_rest JSON attributes.
 The unlang in deploy/freeradius/sites-available/openmfa maps these to handled/reject/ok.
 """
 import ipaddress
+from collections.abc import Callable
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..config import get_settings
 from ..db import get_db
 from ..security import ct_equal, decrypt, lookup_hash, random_token
-from ..services import audit, authflow, emergency
+from ..services import attempts, audit, authflow, emergency, providers
 from ..services.otp import verify_any
 
 router = APIRouter(prefix="/api/radius", tags=["radius"])
@@ -155,29 +156,64 @@ def push_ctx(ctx: Ctx) -> dict:
     return {"app": ctx.client or "RADIUS", "ip": ctx.calling or ctx.ip, "type": "radius"}
 
 
-def finish_push(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, push_id: str, timeout: int) -> dict:
+def finish(db: Session, user: m.User, ctx: Ctx, method: str, msg: str = "", detail: str = "", state_id: str | None = None) -> dict:
+    """The only way to an Access-Accept. Refuses if the account was locked or disabled while the attempt was being checked."""
+    if state_id:
+        db.execute(delete(m.RadiusState).where(m.RadiusState.id == state_id).execution_options(synchronize_session=False))  # signs in once
+    if not authflow.claim_success(db, user):
+        audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method=method, detail="locked or disabled", **ctx.kw())
+        db.commit()
+        return reject("Account locked or disabled")
+    audit.record(db, "auth", "radius_auth", username=user.username, method=method, detail=detail, **ctx.kw())
+    db.commit()
+    return accept_for(user, msg)
+
+
+def finish_push(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, push_id: str, timeout: int, slot: attempts.Slot, state_id: str | None) -> dict:
+    slot.release()  # nothing left to guess, and waiting for a person must not hold up other sign-ins
     status = authflow.wait_push(push_id, max(1, timeout))
     db.expire_all()
     if status == "approved":
-        authflow.register_success(user)
-        audit.record(db, "auth", "radius_auth", username=user.username, method="push", **ctx.kw())
-        db.commit()
-        return accept_for(user, "Push approved")
-    authflow.register_failure(db, user, policy, **ctx.kw())
+        return finish(db, user, ctx, "push", "Push approved", state_id=state_id)
+    if status != "consumed":  # approved, but already used by another request: refused, not a failed attempt
+        authflow.register_failure(db, user, policy, **ctx.kw())
     audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method="push", detail=f"push {status}", **ctx.kw())
     db.commit()
     return reject("Push was denied or timed out")
 
 
-def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ctx: Ctx, state: m.RadiusState | None) -> dict:
+def next_round(db: Session, state: m.RadiusState) -> bool:
+    """Count one more answer to this challenge. Counted in the database, so parallel answers cannot get extra rounds."""
+    return db.execute(update(m.RadiusState).where(m.RadiusState.id == state.id, m.RadiusState.rounds < MAX_ROUNDS)
+                      .values(rounds=m.RadiusState.rounds + 1).execution_options(synchronize_session=False)).rowcount == 1
+
+
+def cannot_send(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, state: m.RadiusState | None, method: str, detail: str, msg: str) -> dict:
+    """A push or code was not sent. Offer the other methods if this NAS can show a challenge; never a failed attempt."""
+    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method=method, detail=detail, **ctx.kw())
+    if policy.radius_mode == "append" and not state:
+        db.commit()
+        return reject(msg)
+    st = state or new_state(db, user)
+    db.flush()
+    more = next_round(db, st)
+    db.commit()
+    return challenge(st.id, f"{msg} {prompt_for(user, policy)}") if more else reject(msg)
+
+
+def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ctx: Ctx, state: m.RadiusState | None, slot: attempts.Slot) -> dict:
     word = response.strip().lower()
     # second round of a number-matching push: wait for the phone
     if state and state.push_id:
         pr = db.get(m.PushRequest, state.push_id)
         remaining = int((pr.expires_at - m.utcnow()).total_seconds()) if pr else 0
-        return finish_push(db, user, policy, ctx, state.push_id, remaining)
+        db.commit()
+        return finish_push(db, user, policy, ctx, state.push_id, remaining, slot, state.id)
     if word in PUSH_WORDS and authflow.active_creds(user, policy, [m.CRED_PUSH]):
-        pr = authflow.create_push(db, user, push_ctx(ctx), policy.push_timeout, number_match=policy.push_number_match)
+        try:
+            pr = authflow.create_push(db, user, push_ctx(ctx), policy.push_timeout, number_match=policy.push_number_match)
+        except authflow.TooManyPrompts:
+            return cannot_send(db, user, policy, ctx, state, "push", "too many push requests", "Too many push requests.")
         if pr.number is not None:
             st = state or new_state(db, user)
             st.push_id = pr.id
@@ -185,33 +221,31 @@ def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ct
             db.commit()
             return challenge(st.id, f"Push sent. In the Authenticator tap {pr.number}, then press Enter here.")
         db.commit()
-        return finish_push(db, user, policy, ctx, pr.id, policy.push_timeout)
+        return finish_push(db, user, policy, ctx, pr.id, policy.push_timeout, slot, state.id if state else None)
     for words, typ in ((SMS_WORDS, m.CRED_SMS), (VOICE_WORDS, m.CRED_VOICE)):
         if word in words:
             creds = authflow.active_creds(user, policy, [typ])
             if not creds:
                 break
-            authflow.send_oob(db, user, creds[0])
+            try:
+                authflow.send_oob(db, user, creds[0])
+            except authflow.TooManyPrompts:
+                return cannot_send(db, user, policy, ctx, state, typ, "too many codes sent", "Too many codes were sent.")
+            except providers.DeliveryError:
+                return cannot_send(db, user, policy, ctx, state, typ, "code could not be delivered", "The code could not be sent.")
             audit.record(db, "auth", "oob_code_sent", result="info", username=user.username, method=typ, **ctx.kw())
             st = state or new_state(db, user)
-            st.rounds += 1
             db.commit()
             return challenge(st.id, "A code was sent. Enter it now:" if typ == m.CRED_SMS else "You will receive a call. Enter the code:")
 
     ok, method, _ = verify_any(db, user, response, policy.allowed_methods)
     if ok:
-        authflow.register_success(user)
-        audit.record(db, "auth", "radius_auth", username=user.username, method=method, **ctx.kw())
-        db.commit()
-        return accept_for(user)
+        return finish(db, user, ctx, method, state_id=state.id if state else None)
     authflow.register_failure(db, user, policy, **ctx.kw())
     audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="invalid security code", **ctx.kw())
-    if state and state.rounds < MAX_ROUNDS and not user.locked:
-        state.rounds += 1
-        db.commit()
-        return challenge(state.id, "Invalid code. " + prompt_for(user, policy))
+    again = bool(state) and not user.locked and next_round(db, state)
     db.commit()
-    return reject("Invalid security code")
+    return challenge(state.id, "Invalid code. " + prompt_for(user, policy)) if again else reject("Invalid security code")
 
 
 def new_state(db: Session, user: m.User, client: m.RadiusClient | None = None) -> m.RadiusState:
@@ -246,7 +280,9 @@ def authenticate(db: Session, body: dict) -> dict:
         policy = authflow.resolve_policy(db, user, client)
         if user.status != "active" or authflow.is_locked(user):
             return reject("Account locked")
-        return second_factor(db, user, policy, password, ctx, st)
+        if st.push_id:  # waits for the phone; the answer is not a guess
+            return second_factor(db, user, policy, password, ctx, st, attempts.Slot())
+        return with_slot(db, user, policy, username, ctx, lambda slot: second_factor(db, user, policy, password, ctx, st, slot))
 
     user = authflow.find_user(db, username)
     policy = authflow.resolve_policy(db, user, client)
@@ -261,7 +297,7 @@ def authenticate(db: Session, body: dict) -> dict:
             audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="locked or disabled", **ctx.kw())
             db.commit()
             return reject("Account locked or disabled")
-        return second_factor(db, user, policy, password, ctx, None)
+        return with_slot(db, user, policy, username, ctx, lambda slot: second_factor(db, user, policy, password, ctx, None, slot))
 
     # ---- first factor ----
     if user and (user.status != "active" or authflow.is_locked(user)):
@@ -269,6 +305,30 @@ def authenticate(db: Session, body: dict) -> dict:
         db.commit()
         return reject("Account locked or disabled")
 
+    if user:
+        return with_slot(db, user, policy, username, ctx, lambda slot: password_and_code(db, user, policy, client, username, password, ctx, slot))
+    return password_and_code(db, None, policy, client, username, password, ctx, attempts.Slot())
+
+
+def with_slot(db: Session, user: m.User, policy: m.Policy, username: str, ctx: Ctx, check: Callable[[attempts.Slot], dict]) -> dict:
+    """Run one guess while holding an attempt slot, so parallel guesses cannot pass the lockout threshold."""
+    def refuse(detail: str, msg: str) -> dict:
+        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=detail, **ctx.kw())
+        db.commit()
+        return reject(msg)
+
+    try:
+        slot = attempts.enter_user(db, user, policy)
+    except attempts.Busy:
+        return refuse(attempts.BUSY, "Too many sign-ins at once, please try again")
+    with slot:
+        if user.status != "active" or authflow.is_locked(user):  # locked by an attempt that finished while this one waited
+            return refuse("locked or disabled", "Account locked or disabled")
+        return check(slot)
+
+
+def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client: m.RadiusClient | None, username: str, password: str, ctx: Ctx,
+                      slot: attempts.Slot) -> dict:
     user, ok = authflow.check_first_factor(db, username, password)
     appended_code = None
     if not ok and user and policy.radius_mode in ("append", "both"):
@@ -290,33 +350,26 @@ def authenticate(db: Session, body: dict) -> dict:
     # ---- emergency mode: password verified above; second factor skipped while an admin's break-glass is on ----
     em = emergency.applies(db, user, client)
     if em:
-        authflow.register_success(user)
-        audit.record(db, "auth", "radius_auth", username=user.username, method="emergency",
-                     detail=f"second factor skipped: emergency mode ({em['reason']})", **ctx.kw())
-        db.commit()
-        return accept_for(user)
+        return finish(db, user, ctx, "emergency", detail=f"second factor skipped: emergency mode ({em['reason']})")
 
     if not authflow.has_usable_credential(user, policy, radius=True):
         if authflow.grace_allows(policy):
-            authflow.register_success(user)
-            audit.record(db, "auth", "radius_auth", username=user.username, method="grace", detail="no credential; allowed by policy", **ctx.kw())
-            db.commit()
-            return accept_for(user, "Please enroll a sign-in method in the self-service portal")
+            return finish(db, user, ctx, "grace", "Please enroll a sign-in method in the self-service portal", "no credential; allowed by policy")
         audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="no credential enrolled", **ctx.kw())
         db.commit()
         return reject("No sign-in method enrolled. Contact the help desk.")
 
     if appended_code:
-        return second_factor(db, user, policy, appended_code, ctx, None)
+        return second_factor(db, user, policy, appended_code, ctx, None, slot)
     if policy.radius_mode == "append":
         if policy.auto_push and authflow.active_creds(user, policy, [m.CRED_PUSH]):
-            return second_factor(db, user, policy, "push", ctx, None)
+            return second_factor(db, user, policy, "push", ctx, None, slot)
         authflow.register_failure(db, user, policy, **ctx.kw())
         audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="security code missing", **ctx.kw())
         db.commit()
         return reject("Append your security code to your password")
     if policy.auto_push and authflow.active_creds(user, policy, [m.CRED_PUSH]):
-        return second_factor(db, user, policy, "push", ctx, None)
+        return second_factor(db, user, policy, "push", ctx, None, slot)
     st = new_state(db, user, client)
     db.commit()
     return challenge(st.id, prompt_for(user, policy))
