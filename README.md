@@ -44,6 +44,14 @@
 
 Moving from another MFA provider? See [docs/MIGRATING.md](docs/MIGRATING.md).
 
+## Try it first: the test lab
+
+One command starts OpenMFA with an Active Directory-compatible server, a sample VPN, sample OIDC, SAML and LDAP apps, and an inbox for texts and email. A second one runs real sign-ins against all of it. See [docs/TEST_LAB.md](docs/TEST_LAB.md).
+
+```bash
+./deploy/lab/lab.sh up && ./deploy/lab/lab.sh check
+```
+
 ## Quick start (Docker Compose)
 
 ```bash
@@ -52,7 +60,7 @@ cp .env.example .env        # set the secrets: openssl rand -base64 36
 docker compose up -d --build
 ```
 
-* Admin console: `http://<host>:8080/admin` (sign in with `OPENMFA_ADMIN_USER` / `OPENMFA_ADMIN_PASSWORD`; you'll set up staff MFA and a new password; afterwards you can add passkeys from **Passkeys** in the sidebar)
+* Admin console: `http://<host>:8080/admin` (open it right after the first start: it asks you to create the administrator and set up an authenticator app; afterwards you can add passkeys from **Passkeys** in the sidebar)
 * Help desk: `http://<host>:8080/helpdesk`
 * Self-service portal: `http://<host>:8080/`
 * Authenticator (push app): `http://<host>:8080/authenticator`
@@ -76,7 +84,7 @@ VPN/NAS ──RADIUS PAP──▶ FreeRADIUS ──JSON (rlm_rest)──▶ Open
    ── code / "1" ──▶ … ──▶ push to phone, user taps Approve ──▶ Access-Accept
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md) · [docs/LDAP_PROXY.md](docs/LDAP_PROXY.md) · [docs/TESTING.md](docs/TESTING.md)
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md) · [docs/LDAP_PROXY.md](docs/LDAP_PROXY.md) · [docs/TESTING.md](docs/TESTING.md) · [docs/TEST_LAB.md](docs/TEST_LAB.md)
 
 ## Development
 

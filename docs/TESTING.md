@@ -1,6 +1,6 @@
 # Testing
 
-Three layers. Run the first two before every PR; the third when you touch RADIUS code.
+Four layers. Run the first two before every PR, the third when you touch RADIUS code, and the fourth when you touch containers, directories or sign-in flows.
 
 ## 1. Backend unit and integration tests
 
@@ -21,7 +21,7 @@ They use a scratch SQLite database and need no network, except for loopback sock
 - `tests/test_backchannel_tls.py` delivers OIDC back-channel logout over real TLS to a loopback HTTPS server, with and without a trusted CA.
 - `tests/test_migration_0010.py` runs the Alembic upgrade, downgrade and re-upgrade in a subprocess.
 
-There is no live Active Directory or slapd test. The fake directory implements only what the proxy sends (bind, search with filters and paging).
+There is no test against Microsoft's Active Directory; the test lab uses Samba as a compatible domain controller. The fake directory implements only what the proxy sends (bind, search with filters and paging).
 
 ## 2. Browser tests (Playwright)
 
@@ -43,6 +43,7 @@ Every scenario runs four times: light and dark at 1280 px, and light and dark at
 
 | Spec | Covers |
 |---|---|
+| `first-run.spec.ts` | Creating the first administrator (setup answers are simulated; the test lab covers the real ones) |
 | `saml-encryption.spec.ts` | SAML encrypted assertions: admin form behaviour, certificate errors, metadata import, an encrypted sign-in and the fail-closed page |
 | `oidc-backchannel.spec.ts` | Back-channel logout URI form and errors, audit of delivered and failed notices, disabling an app |
 | `portal-apps.spec.ts` | Portal Connected apps: list, sign out of all apps, disconnect |
@@ -58,6 +59,14 @@ sudo -E deploy/test/e2e_radius.sh
 
 Needs Ubuntu with `freeradius`, `freeradius-rest` and `freeradius-utils`. Run it when you change `radius.py`, `authflow.py`, `otp.py` or `deploy/freeradius`. CI runs it in the `radius-e2e` job.
 
+## 4. Test lab (everything together)
+
+```
+./deploy/lab/lab.sh up && ./deploy/lab/lab.sh check
+```
+
+The real containers with a directory, sample apps and an inbox, see [TEST_LAB.md](TEST_LAB.md). CI runs it in the `test-lab` job on an ARM machine, while the other jobs use Intel: FreeRADIUS writes binary and accented values differently on the two.
+
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs: backend lint and tests, web build, **browser tests**, the FreeRADIUS end-to-end test, and the Docker image builds.
+`.github/workflows/ci.yml` runs: backend lint and tests, web build, **browser tests**, the FreeRADIUS end-to-end test, the Docker image builds, and the test lab.

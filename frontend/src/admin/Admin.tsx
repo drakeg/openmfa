@@ -352,7 +352,7 @@ function Policies() {
 function Groups() {
   const refs = useRefs();
   return <ConfigList title="Groups" sub="Group users to apply a policy. Directory users can map from an LDAP group DN." path="/api/admin/groups"
-    specs={[{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "policy_id", label: "Policy", type: "select", options: refs.policyOpts }, { key: "ldap_group_dn", label: "LDAP group DN (optional)", full: true },
+    specs={[{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "policy_id", label: "Policy", type: "select", options: refs.policyOpts }, { key: "ldap_group_dn", label: "LDAP group DN (optional)", full: true, hint: "Direct members of this directory group join this group at sign-in and at each sync, and leave it when they are removed there." },
       { key: "reply_attributes", label: "RADIUS reply attributes on Access-Accept", type: "kv", hint: "One per line, e.g. Class = vpn-admins, Filter-Id = full-access, Tunnel-Private-Group-Id = 20. Use attribute names from the FreeRADIUS dictionary." }]}
     blank={{ name: "", policy_id: null, reply_attributes: {} }}
     columns={[{ label: "Group", render: (r) => <><b>{r.name}</b><div className="small muted">{r.description}</div></> }, { label: "Policy", render: (r) => refs.policyOpts.find((p) => p.value === r.policy_id)?.label },
@@ -707,7 +707,9 @@ function Settings() {
       { key: "support_phone", label: "Help desk phone" }, { key: "portal_message", label: "Portal welcome message", full: true },
     ],
     sms: [
-      { key: "provider", label: "Provider", type: "select", options: [{ value: "console", label: "Console (log only — testing)" }, { value: "twilio", label: "Twilio (SMS and voice)" }] },
+      { key: "provider", label: "Provider", type: "select", options: [{ value: "console", label: "Console (log only — testing)" }, { value: "twilio", label: "Twilio (SMS and voice)" }, { value: "webhook", label: "HTTP gateway (SMS and voice)" }] },
+      { key: "webhook_url", label: "Gateway address", hint: "Each message is sent as a JSON POST: type, to, message, code.", full: true, show: (x) => x.provider === "webhook" },
+      { key: "webhook_token", label: "Bearer token", type: "password", hint: "Optional. Sent in the Authorization header.", show: (x) => x.provider === "webhook" },
       { key: "twilio_from", label: "From number", show: (x) => x.provider === "twilio" },
       { key: "twilio_sid", label: "Account SID", show: (x) => x.provider === "twilio" }, { key: "twilio_token", label: "Auth token", type: "password", show: (x) => x.provider === "twilio" },
       { key: "message", label: "Text message template", full: true, hint: "{org} and {code} are replaced" },

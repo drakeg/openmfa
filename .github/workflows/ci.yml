@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.15", cache: pip, cache-dependency-path: backend/requirements-dev.txt }
       - run: pip install -r requirements-dev.txt
-      - run: ruff check app tests scripts
+      - run: ruff check app tests scripts ../deploy/lab/app
       - run: pytest -q
 
   frontend:
@@ -99,3 +99,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build -t openmfa:ci .
       - run: docker build -t openmfa-freeradius:ci deploy/freeradius
+
+  test-lab:
+    name: Test lab (AD-compatible directory, RADIUS, LDAP, OIDC, SAML)
+    runs-on: ubuntu-24.04-arm  # the other jobs run on Intel; FreeRADIUS behaves differently on ARM
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: deploy/lab/lab.sh up
+      - run: deploy/lab/lab.sh check --first-run
+      - if: failure()
+        run: docker compose -p openmfa-lab logs --tail 80

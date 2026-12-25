@@ -11,9 +11,10 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-in-production-please-32-bytes-min"
     # Shared key FreeRADIUS sends in X-API-Key for /api/radius/*
     radius_api_key: str = "change-me-radius-key"
-    # Bootstrap super-admin created on first start if no staff accounts exist
+    # Leave the password empty (the default) to create the first administrator in the browser: /admin shows a setup page while no staff
+    # account exists. With a password, that account is created on first start instead (for unattended installs).
     admin_user: str = "admin"
-    admin_password: str = "ChangeMe!2026"
+    admin_password: str = ""
     public_url: str = "http://localhost:8080"
     session_minutes: int = 60
     issuer: str = "OpenMFA"

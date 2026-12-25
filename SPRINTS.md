@@ -142,3 +142,24 @@ Verified: `ruff check` clean, `pytest -q` 542 passed on SQLite and again on Post
 Limitations
 - The LDAP proxy's per-address limit counts parallel binds per proxy process (backlog 20)
 - Unknown usernames have no account to lock; only the per-address limit applies, and RADIUS has none
+
+## Sprint 10 — Test lab and first run (2026-12-25)
+
+Delivered
+- ✅ Test lab (`deploy/lab/lab.sh`): OpenMFA, FreeRADIUS, the LDAP proxy, an Active Directory-compatible domain controller (Samba), sample VPN, OIDC, SAML and LDAP apps, and an inbox for email, texts, calls and alerts
+- ✅ `lab.sh check`: 17 end-to-end checks against the running containers, also in CI on ARM
+- ✅ Guide for testing by hand, with a phone, your own VPN and your own directory (`docs/TEST_LAB.md`)
+- ✅ First run: create the administrator in the browser, no password in `.env`
+- ✅ HTTP gateway for text messages and voice calls
+- ✅ Groups with an LDAP group DN now follow the directory (the field existed but did nothing)
+
+Fixed, found by the lab
+- ✅ A new installation could not start: the database container refused its volume since the update to PostgreSQL 19
+- ✅ RADIUS refused everybody when FreeRADIUS ran on an ARM server and the request had a Message-Authenticator
+- ✅ Passwords with accented letters did not work over RADIUS on Intel servers
+- ✅ FreeRADIUS logged refused and unknown clients only to a file inside its container
+
+Limitations
+- The lab's directory is Samba, not Microsoft's Active Directory (backlog 19)
+- Docker Desktop hides the address of a real VPN device; test one with the lab on Linux
+- Passkeys and push on a real phone are manual tests

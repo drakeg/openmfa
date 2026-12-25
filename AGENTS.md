@@ -7,6 +7,7 @@ Follow the Mad Mallard Development Standards (github.com/drakeg/madmallard-repos
 - `frontend/` React + Vite + TypeScript, one app: `/` portal, `/helpdesk`, `/admin`, `/authenticator`
 - `backend/app/ldap_proxy/` LDAP proxy validation server (own process)
 - `frontend/e2e/` Playwright browser tests; `backend/scripts/e2e_server.py` throwaway server for them
+- `deploy/lab/` test lab (`lab.sh`), see `docs/TEST_LAB.md`
 - `deploy/freeradius/` FreeRADIUS image and config; `deploy/test/e2e_radius.sh` real RADIUS test
 
 ## Loop
@@ -17,6 +18,7 @@ cd frontend && npm run build
 cd frontend && npm run test:e2e         # browser tests (first: npm run test:e2e:install); when touching the UI, SSO or the LDAP proxy pages
 cd backend && OPENMFA_REQUIRE_SLAPD=1 pytest -q tests/test_ldap_openldap.py   # needs slapd and ldap-utils; when touching the LDAP proxy or directory.py
 sudo -E deploy/test/e2e_radius.sh     # when touching radius.py, authflow.py, otp.py or deploy/freeradius
+deploy/lab/lab.sh up && deploy/lab/lab.sh check   # needs Docker; when touching compose files, images, directories or sign-in flows
 ```
 
 ## Rules
@@ -25,5 +27,6 @@ sudo -E deploy/test/e2e_radius.sh     # when touching radius.py, authflow.py, ot
 - Sign-in attempt limits must hold under parallel requests: change `failed_attempts` with `authflow.register_failure` / `claim_success`, check a password or code only while holding a slot from `services/attempts.py`, and release it only after the result is committed.
 - One-time things (codes, push approvals, challenges) are used up with a conditional UPDATE or under `otp.lock_user`, never by read-then-write.
 - Never store secrets in plain text; use `security.encrypt` / `lookup_hash`.
+- Read request bodies from FreeRADIUS with `radius.read_body`, never `request.json()`: they are not always valid JSON.
 - Every state-changing endpoint writes an audit event.
 - Keep PRs reviewable; update SPRINTS.md, BACKLOG.md and RELEASES.md with user-visible changes.

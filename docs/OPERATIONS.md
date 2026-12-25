@@ -21,11 +21,37 @@ Database migrations run automatically at startup (`alembic upgrade head`). Back 
 docker compose pull && docker compose up -d --build
 ```
 
+### Upgrading PostgreSQL
+The compose file uses PostgreSQL 19. If your installation started with version 16, the `db` container stops with an error that begins with *in 18+, these Docker images are configured…*. Your data is still there, but it has to be moved once. Replace `openmfa_dbdata` with the name from `docker volume ls`:
+
+```bash
+docker compose down
+# 1. Export with the old version
+docker run -d --name old-db -v openmfa_dbdata:/var/lib/postgresql/data postgres:16-alpine && sleep 10
+docker exec old-db pg_dump -U openmfa openmfa > openmfa.sql && tail -5 openmfa.sql   # must say "dump complete"
+docker rm -f old-db
+# 2. Keep a copy of the old volume, then empty it
+docker run --rm -v openmfa_dbdata:/from -v openmfa_dbdata_pg16:/to alpine cp -a /from/. /to/
+docker volume rm openmfa_dbdata
+# 3. Import into the new version BEFORE starting OpenMFA
+docker compose up -d --wait db
+docker compose exec -T db psql -q -v ON_ERROR_STOP=1 -U openmfa openmfa < openmfa.sql
+docker compose up -d
+```
+
+Import before starting OpenMFA: with an empty database it would offer to create a new administrator.
+
 ## Alerts and SIEM
 * **Sign-in limits**: an account locks after the policy's lockout threshold, counted over the portal, RADIUS and LDAP together. Attempts that are still being checked count too: under a burst a sign-in waits up to 2 seconds (5 for LDAP) and is then refused with the audit detail `too many sign-ins at once`, which is not a failed attempt. If an API worker is killed in the middle of a sign-in, its slot frees itself after 3 minutes.
 * **Prompt limits**: per user in 10 minutes, 5 push requests that were not approved (`OPENMFA_MAX_PUSH_PROMPTS`) and 5 codes by text or voice (`OPENMFA_MAX_CODES_SENT`); 0 turns a limit off. Over the limit, RADIUS asks for a code instead (or rejects if the policy only allows an appended code). Many `too many push requests` events for one user mean someone may have the password.
 * **Admin → Settings → Alerts**: email addresses and/or a Slack/Teams webhook for push denials (possible attacker with the user's password), lockouts, failed staff sign-ins and temporary codes.
 * **Admin → Settings → Syslog / SIEM**: forwards every audit event (UDP/TCP, RFC 5424 or 3164, facility auth).
+
+## Text messages through your own gateway
+**Settings → SMS / voice → HTTP gateway** sends each message as a JSON POST to an address you choose: `{"type": "sms" | "voice", "to": "+1555…", "message": "…", "code": "123456"}`, with an optional bearer token. Any 2xx answer means accepted; redirects are not followed. Use https, because the request contains the code.
+
+## Groups from the directory
+Give a group an **LDAP group DN** and direct members of that directory group join it at sign-in and at each sync, and leave it when they are removed there. With several matches, the group that was created first wins. Groups without a DN are assigned by hand and stay as they are, until the user matches a group with a DN. Nested groups and the primary group (usually Domain Users) are not looked at.
 
 ## Housekeeping
 Each API process runs a background task every minute: deletes expired RADIUS challenge state, old push requests, codes and enrollment links, and runs directory syncs that are due (**Directories → Automatic sync every N minutes**). On PostgreSQL only one process does the work per tick.
@@ -54,6 +80,9 @@ When the second factor is broken for everyone (phone network or SMS outage, a ti
 - A reason is required, and it always turns itself off (15 minutes to 12 hours). It can be limited to some RADIUS clients and/or groups.
 - Every console shows a red banner while it's on. Admins get the "Emergency mode" alert (Settings → Alerts). Every sign-in it lets through is in the audit log with method `emergency`.
 - Portal, single sign-on and staff console sign-ins are not affected.
+
+## First administrator
+While there is no staff account, `/admin` (and `/helpdesk`) shows a page to create the first administrator. Anyone who can reach the server can use it until then, so do it right after the first start. It closes for good once the account exists. For unattended installs set `OPENMFA_ADMIN_USER` and `OPENMFA_ADMIN_PASSWORD` instead: that account is then created on first start and has to change its password.
 
 ## Lost admin access
 ```bash
