@@ -53,7 +53,7 @@ Directory sign-in, sync and group mapping; RADIUS with a challenge, with passwor
 
 It uses its own users (`chk-…`) and resets them each time, so your own test accounts stay as they are. Wait 10 minutes if you run it many times in a row: the LDAP proxy stops answering an address after 20 failed sign-ins, and each run makes one or two on purpose.
 
-It does **not** cover passkeys (covered by hand or by the unit tests), a real text-message provider, Microsoft's own Active Directory, or your VPN product.
+It does **not** cover passkeys (test them by hand, on `http://localhost` they work without HTTPS), a real text-message provider, Microsoft's own Active Directory, or your VPN product.
 
 ## Push on a real phone
 
@@ -73,7 +73,7 @@ Do not put the lab on a public address: anybody could sign in with the demo pass
 2. On the device, set the RADIUS server to this computer, port **11812** (accounting 11813), protocol **PAP**, timeout **60 seconds**
 3. Sign in as `alice`, and look at the audit log if it is refused
 
-If the device gets no answer at all, look at `./deploy/lab/lab.sh logs freeradius`. Docker Desktop (Mac, Windows) can hide the device's address, so that FreeRADIUS sees the request coming from Docker's own gateway and ignores it as an unknown client. Use a Linux machine for this test, or register the address shown in the log.
+If the device gets no answer at all, look at `./deploy/lab/lab.sh logs freeradius`: a line `Ignoring request … from unknown client` shows the address FreeRADIUS saw. **Docker Desktop (Mac, Windows) replaces the device's address with another one**, so the client you registered does not match. Use a Linux machine for this test. For a quick try on a Mac you can register the address from the log, but it can change.
 
 ## Your own Active Directory
 

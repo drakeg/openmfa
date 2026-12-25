@@ -221,10 +221,9 @@ def saml_acs(SAMLResponse: str = Form(...)):  # noqa: N803  SAML parameter name
 # ---------------- text messages and voice calls go to the inbox ----------------
 
 @app.post("/hooks/message")
-async def message(request: Request, authorization: str = Header(default="")):
+def message(b: dict, authorization: str = Header(default="")):
     if not secrets.compare_digest(authorization.encode(), f"Bearer {os.environ['LAB_HOOK_TOKEN']}".encode()):
         raise HTTPException(401, "Wrong token")
-    b = await request.json()
     phone = "".join(c for c in str(b["to"]) if c.isdigit())
     msg = EmailMessage()
     msg["From"], msg["To"] = "phone@lab.openmfa.test", f"{phone}@{'voice' if b['type'] == 'voice' else 'sms'}.lab.openmfa.test"

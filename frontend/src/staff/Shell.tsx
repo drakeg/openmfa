@@ -2,7 +2,7 @@ import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { ago, api, session } from "../api";
 import { createPasskey, usePasskey, webauthnSupported } from "../webauthn";
-import { CodeInput, Err, Field, Icon, Logo, Modal, SkeletonCard, ThemeToggle, useBrand, useToast } from "../ui";
+import { CodeInput, Err, Field, Icon, Logo, Modal, Skeleton, ThemeToggle, useBrand, useToast } from "../ui";
 import { EmergencyBanner, EmergencyProvider } from "./Emergency";
 
 export type Staff = { id: number; username: string; display_name: string; role: string; must_change_password: boolean };
@@ -70,7 +70,7 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
       <div className="auth-card">
         <div className="logo" style={{ color: "#fff" }}><Logo /> <div>{title}<div className="small" style={{ color: "#8ea0d6", fontWeight: 500 }}>{b.org_name} · {b.product_name}</div></div></div>
         <div className="card">
-          {setup === null ? <SkeletonCard /> : setup && !step ? (
+          {setup === null ? <div className="stack" aria-busy><Skeleton w="50%" h={20} /><Skeleton /><Skeleton /></div> : setup && !step ? (
             <FirstAdmin onCreated={(s) => { setSetup(false); setStep(s); }} onExists={() => setSetup(false)} />
           ) : !step ? (
             <form className="stack" onSubmit={first}>

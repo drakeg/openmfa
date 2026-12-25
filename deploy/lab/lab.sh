@@ -35,7 +35,7 @@ LAB_AD_BIND_PASSWORD=Aa1-$(rnd)
 LAB_AD_ADMIN_PASSWORD=Aa1-$(rnd)
 # Who can reach the lab: 127.0.0.1 = this computer only
 LAB_BIND=127.0.0.1
-# Ports on this computer
+# Ports on this computer. After changing one, run "lab.sh up --local" (or --lan) to update the addresses below.
 LAB_HTTP_PORT=18080
 LAB_APPS_PORT=18081
 LAB_MAIL_PORT=18082
@@ -54,7 +54,10 @@ dc() { docker compose -p openmfa-lab --env-file "$ENV" --profile ldap -f docker-
 need_env() { [ -f "$ENV" ] || { echo "The lab is not set up yet. Run: deploy/lab/lab.sh up"; exit 1; }; }
 set_val() { sed -i.bak "s|^$1=.*|$1=$2|" "$ENV" && rm -f "$ENV.bak"; }
 set_urls() { # host name or address that browsers use
-  set_val LAB_PUBLIC_URL "http://$1:$(val LAB_HTTP_PORT)"
+  case "$(val LAB_PUBLIC_URL)" in
+    https://*) ;;  # set by hand, for push on a real phone
+    *) set_val LAB_PUBLIC_URL "http://$1:$(val LAB_HTTP_PORT)" ;;
+  esac
   set_val LAB_APPS_URL "http://$1:$(val LAB_APPS_PORT)"
   set_val LAB_MAIL_URL "http://$1:$(val LAB_MAIL_PORT)"
 }

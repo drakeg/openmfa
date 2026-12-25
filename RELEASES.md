@@ -1,5 +1,15 @@
 # Releases
 
+## Unreleased — Sprint 10
+- Fixed: a new Docker Compose installation could not start its database (PostgreSQL 19). **If your data was created with version 16, move it once: see "Upgrading PostgreSQL" in docs/OPERATIONS.md**
+- Fixed: RADIUS sign-ins failed on ARM servers when the VPN sent a Message-Authenticator
+- Fixed: passwords with accented letters or other non-English characters now work over RADIUS
+- The first administrator is created in the browser at `/admin`. `OPENMFA_ADMIN_PASSWORD` is optional and has no default any more
+- **LDAP group DN** on a group now works: directory users join and leave the group with their directory group, at sign-in and at each sync. Check these fields before you upgrade if you filled them in earlier, because the group decides the policy
+- Text messages and voice calls can go through your own HTTP gateway
+- FreeRADIUS logs to the container output, so `docker compose logs freeradius` shows unknown clients
+- Test lab: `deploy/lab/lab.sh`, see docs/TEST_LAB.md
+
 ## Unreleased — Sprint 9
 - Parallel sign-in attempts can no longer get past the account lockout in the portal, RADIUS and the staff consoles, or past the per-address limit in the portal and the consoles. The portal, RADIUS and the LDAP proxy share one limit per account
 - A user locked or disabled while a sign-in is being checked is refused

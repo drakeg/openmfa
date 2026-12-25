@@ -58,7 +58,7 @@ services:
 
   # Inbox for everything OpenMFA sends: email, text messages, voice calls and alerts
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.35.1
     restart: unless-stopped
     ports: ["${LAB_BIND:-127.0.0.1}:${LAB_MAIL_PORT:-18082}:8025"]
 

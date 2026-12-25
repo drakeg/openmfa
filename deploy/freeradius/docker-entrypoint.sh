@@ -28,7 +28,8 @@ apply_if_changed() {
   return 0
 }
 
-start() { freeradius -f $EXTRA & PID=$!; echo "[radius] started pid $PID"; }
+# Log to the container's output, so "docker compose logs freeradius" shows refused and unknown clients
+start() { freeradius -f -l stdout $EXTRA & PID=$!; echo "[radius] started pid $PID"; }
 
 echo "[sync] waiting for OpenMFA API at $OPENMFA_API_URL"
 for _ in $(seq 60); do fetch && break; sleep 2; done

@@ -95,18 +95,24 @@ def _norm_dn(dn: str) -> str:
     return re.sub(r"\s*([,=])\s*", r"\1", dn.strip()).lower()
 
 
-def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str]) -> None:
+def mapped_groups(db: Session, d: m.Directory) -> list[m.Group]:
+    if d.kind == "radius":
+        return []  # a RADIUS server does not tell us about groups
+    groups = db.scalars(select(m.Group).where(m.Group.ldap_group_dn != "").order_by(m.Group.id)).all()
+    return [g for g in groups if g.ldap_group_dn.strip()]
+
+
+def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str], mapped: list[m.Group] | None = None) -> None:
     """Put a directory user in the OpenMFA group whose "LDAP group DN" they are a direct member of (the first one, by id).
 
     A user who no longer matches leaves a mapped group, so removing someone in the directory takes effect at the next sign-in or sync.
     Groups without a DN are assigned by hand and never touched, unless the user matches a mapped group."""
-    if d.kind == "radius":
-        return  # a RADIUS server does not tell us about groups
-    mapped = db.scalars(select(m.Group).where(m.Group.ldap_group_dn != "").order_by(m.Group.id)).all()
+    if mapped is None:
+        mapped = mapped_groups(db, d)
     if not mapped:
         return
     have = {_norm_dn(g) for g in member_of}
-    match = next((g for g in mapped if g.ldap_group_dn.strip() and _norm_dn(g.ldap_group_dn) in have), None)
+    match = next((g for g in mapped if _norm_dn(g.ldap_group_dn) in have), None)
     old = user.group
     if match is None and (old is None or not old.ldap_group_dn.strip()):
         return
@@ -198,6 +204,7 @@ def sync(db: Session, d: m.Directory) -> dict:
     if d.kind == "radius":
         return {"ok": False, "created": 0, "updated": 0, "message": "RADIUS servers can't list users; they're created at first sign-in."}
     try:
+        mapped = mapped_groups(db, d)
         conn = _bind(d)
         entries = conn.extend.standard.paged_search(
             d.base_dn, d.sync_filter, SUBTREE, attributes=USER_ATTRIBUTES, paged_size=500, generator=True
@@ -232,7 +239,7 @@ def sync(db: Session, d: m.Directory) -> dict:
             u.email = first(d.email_attr)
             u.display_name = first(d.display_attr)
             u.phone = first(d.phone_attr) or u.phone
-            map_group(db, d, u, groups)
+            map_group(db, d, u, groups, mapped)
             was_disabled = u.status == "disabled"
             u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
             if u.status == "disabled" and not was_disabled and u.id is not None:
