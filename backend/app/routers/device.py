@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -85,20 +85,23 @@ def respond(body: SignedIn, db: Session = Depends(get_db)):
     if pr.status != "pending" or pr.expires_at < m.utcnow():
         raise HTTPException(409, "This request already expired")
     wrong_number = pr.number is not None and body.decision == "approve" and body.choice != pr.number
-    pr.status = "approved" if body.decision == "approve" and not wrong_number else "denied"
-    pr.responded_at = m.utcnow()
-    pr.responded_credential_id = c.id
+    status = "approved" if body.decision == "approve" and not wrong_number else "denied"
+    done = db.execute(update(m.PushRequest).where(m.PushRequest.id == pr.id, m.PushRequest.status == "pending")
+                      .values(status=status, responded_at=m.utcnow(), responded_credential_id=c.id).execution_options(synchronize_session=False))
+    if done.rowcount != 1:  # answered on another device, or timed out, in this moment
+        db.rollback()
+        raise HTTPException(409, "This request already expired")
     c.last_used_at = m.utcnow()
-    audit.record(db, "auth", "push_" + pr.status, result="success" if pr.status == "approved" else "failure",
+    audit.record(db, "auth", "push_" + status, result="success" if status == "approved" else "failure",
                  actor_type="user", actor=c.user.username, username=c.user.username, method="push",
                  client=str(pr.context.get("app", "")), source_ip=str(pr.context.get("ip", "")),
                  detail="wrong number selected" if wrong_number else ("user reported fraud" if body.decision == "deny" else ""))
     db.commit()
-    if pr.status == "denied":
+    if status == "denied":
         notify.alert("push_denied", f"Push denied by {c.user.username}",
                      f"{c.user.username} {'picked the wrong number on' if wrong_number else 'denied'} a sign-in request from "
                      f"{pr.context.get('app', '?')} ({pr.context.get('ip', 'unknown IP')}). This may be an attacker with their password.")
-    return {"status": pr.status, "wrong_number": wrong_number}
+    return {"status": status, "wrong_number": wrong_number}
 
 
 @router.get("/vapid-public-key")

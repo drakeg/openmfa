@@ -1,5 +1,6 @@
 """End-user self-service portal API."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,9 +10,9 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..db import get_db
-from ..deps import check_ip_rate, client_ip, portal_user
+from ..deps import busy, client_ip, ip_attempt, portal_user
 from ..security import lookup_hash, make_session, random_token, read_session, serial
-from ..services import audit, authflow, backchannel, settings_store, webauthn_svc
+from ..services import attempts, audit, authflow, backchannel, providers, settings_store, webauthn_svc
 from ..services import credentials as cs
 from ..services.otp import verify_any
 
@@ -64,36 +65,74 @@ def _ticket_user(db: Session, ticket: str) -> m.User:
     return u
 
 
+LOCKED = "Your account is locked or disabled. Contact the help desk."
+
+
+def _login_event(db: Session, username: str, ip: str, result: str = "success", method: str = "", detail: str = "") -> None:
+    audit.record(db, "portal", "login", result=result, actor_type="user", actor=username, username=username, source_ip=ip, method=method, detail=detail)
+    db.commit()
+
+
+@contextmanager
+def _user_attempt(db: Session, user: m.User, policy: m.Policy, ip: str):
+    """Hold an attempt slot for one guess at this account, so parallel guesses cannot pass the lockout threshold."""
+    try:
+        slot = attempts.enter_user(db, user, policy)
+    except attempts.Busy as e:
+        _login_event(db, user.username, ip, "info", detail=attempts.BUSY)  # nothing was checked, so it does not count against the address
+        raise busy() from e
+    with slot:
+        if user.status != "active" or authflow.is_locked(user):  # locked by an attempt that finished while this one waited
+            _login_event(db, user.username, ip, "failure", detail="locked or disabled")
+            raise HTTPException(403, LOCKED)
+        yield
+
+
+def _claim(db: Session, user: m.User, ip: str, method: str, detail: str = "") -> None:
+    """Record the sign-in, or refuse it if the account was locked or disabled while the attempt was being checked."""
+    if not authflow.claim_success(db, user):
+        _login_event(db, user.username, ip, "failure", method, "locked or disabled")
+        raise HTTPException(403, LOCKED)
+    _login_event(db, user.username, ip, method=method, detail=detail)
+
+
+def _fail(db: Session, user: m.User, policy: m.Policy, ip: str, detail: str, method: str = "") -> None:
+    authflow.register_failure(db, user, policy, source_ip=ip)
+    _login_event(db, user.username, ip, "failure", method, detail)
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("login",))
-    existing = authflow.find_user(db, body.username)
-    if existing and (existing.status != "active" or authflow.is_locked(existing)):
-        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=body.username, username=body.username, source_ip=ip, detail="locked or disabled")
-        db.commit()
-        raise HTTPException(403, "Your account is locked or disabled. Contact the help desk.")
+    with ip_attempt(db, ip, "login"):
+        user = authflow.find_user(db, body.username)
+        if not user:
+            return _login(db, body, ip)
+        if user.status != "active" or authflow.is_locked(user):
+            _login_event(db, body.username, ip, "failure", detail="locked or disabled")
+            raise HTTPException(403, LOCKED)
+        with _user_attempt(db, user, authflow.resolve_policy(db, user), ip):
+            return _login(db, body, ip)
+
+
+def _login(db: Session, body: LoginIn, ip: str) -> dict:
     user, ok = authflow.check_first_factor(db, body.username, body.password)
-    if not user or not ok:
-        if user:
-            authflow.register_failure(db, user, authflow.resolve_policy(db, user), source_ip=ip)
-        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=body.username, username=body.username, source_ip=ip, detail="invalid password")
-        db.commit()
+    if not user:
+        _login_event(db, body.username, ip, "failure", detail="invalid password")
         raise HTTPException(401, "Incorrect username or password")
     policy = authflow.resolve_policy(db, user)
+    if not ok:
+        _fail(db, user, policy, ip, "invalid password")
+        raise HTTPException(401, "Incorrect username or password")
     creds = authflow.active_creds(user, policy)
     if not creds:
         if not policy.allow_self_enroll or policy.enroll_requires_invite:
             db.commit()
             raise HTTPException(403, "You have no sign-in methods. Use the enrollment link from your help desk, or contact them for one.")
-        authflow.register_success(user)
-        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="enroll", detail="first-factor only (no credentials yet)")
-        db.commit()
+        _claim(db, user, ip, "enroll", "first-factor only (no credentials yet)")
         return {"mfa_required": False, **_session(user, "enroll")}
     if policy.remember_device_days > 0 and _remembered(user, body.device_token):
-        authflow.register_success(user)
-        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="remembered_device")
-        db.commit()
+        _claim(db, user, ip, "remembered_device")
         return {"mfa_required": False, **_session(user, "full")}
     db.commit()
     methods = sorted({c.type for c in creds})
@@ -110,19 +149,16 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 @router.post("/login/verify")
 def login_verify(body: TicketIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("login",))
-    user = _ticket_user(db, body.ticket)
-    policy = authflow.resolve_policy(db, user)
-    ok, method, _ = verify_any(db, user, body.code, policy.allowed_methods)
-    if not ok:
-        authflow.register_failure(db, user, policy, source_ip=ip)
-        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=user.username, username=user.username, source_ip=ip, detail="invalid code")
-        db.commit()
-        raise HTTPException(401, "That code didn't work. Try again.")
-    authflow.register_success(user)
-    audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method=method)
-    db.commit()
-    return _session(user, "full", policy.remember_device_days if body.remember else 0)
+    with ip_attempt(db, ip, "login"):
+        user = _ticket_user(db, body.ticket)
+        policy = authflow.resolve_policy(db, user)
+        with _user_attempt(db, user, policy, ip):
+            ok, method, _ = verify_any(db, user, body.code, policy.allowed_methods)
+            if not ok:
+                _fail(db, user, policy, ip, "invalid code")
+                raise HTTPException(401, "That code didn't work. Try again.")
+            _claim(db, user, ip, method)
+            return _session(user, "full", policy.remember_device_days if body.remember else 0)
 
 
 @router.post("/login/webauthn/begin")
@@ -134,19 +170,16 @@ def login_webauthn_begin(body: TicketIn, db: Session = Depends(get_db)):
 @router.post("/login/webauthn/finish")
 def login_webauthn_finish(body: TicketIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    check_ip_rate(db, ip, ("login",))
-    user = _ticket_user(db, body.ticket)
-    policy = authflow.resolve_policy(db, user)
-    cred = webauthn_svc.verify_authentication(user, body.wa_ticket, body.credential or {}) if m.CRED_WEBAUTHN in policy.allowed_methods else None
-    if not cred:
-        authflow.register_failure(db, user, policy, source_ip=ip)
-        audit.record(db, "portal", "login", result="failure", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="webauthn", detail="passkey verification failed")
-        db.commit()
-        raise HTTPException(401, "That passkey didn't work. Try again or use another method.")
-    authflow.register_success(user)
-    audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=ip, method="webauthn")
-    db.commit()
-    return _session(user, "full", policy.remember_device_days if body.remember else 0)
+    with ip_attempt(db, ip, "login"):
+        user = _ticket_user(db, body.ticket)
+        policy = authflow.resolve_policy(db, user)
+        with _user_attempt(db, user, policy, ip):
+            cred = webauthn_svc.verify_authentication(user, body.wa_ticket, body.credential or {}) if m.CRED_WEBAUTHN in policy.allowed_methods else None
+            if not cred:
+                _fail(db, user, policy, ip, "passkey verification failed", "webauthn")
+                raise HTTPException(401, "That passkey didn't work. Try again or use another method.")
+            _claim(db, user, ip, "webauthn")
+            return _session(user, "full", policy.remember_device_days if body.remember else 0)
 
 
 @router.post("/login/send")
@@ -154,17 +187,23 @@ def login_send(body: TicketIn, request: Request, db: Session = Depends(get_db)):
     """Send an SMS/voice code, or a push request, during portal sign-in."""
     user = _ticket_user(db, body.ticket)
     policy = authflow.resolve_policy(db, user)
-    if body.method == m.CRED_PUSH:
-        if not authflow.active_creds(user, policy, [m.CRED_PUSH]):
-            raise HTTPException(400, "No push device enrolled")
-        pr = authflow.create_push(db, user, {"app": "Self-service portal", "ip": client_ip(request), "type": "portal"}, 60, number_match=policy.push_number_match)
-        db.commit()
-        return {"push_id": pr.id, "number": pr.number}
-    creds = authflow.active_creds(user, policy, [body.method])
-    if body.method not in (m.CRED_SMS, m.CRED_VOICE) or not creds:
+    if body.method not in (m.CRED_PUSH, m.CRED_SMS, m.CRED_VOICE):
         raise HTTPException(400, "That method isn't available")
-    authflow.send_oob(db, user, creds[0])
-    db.commit()
+    creds = authflow.active_creds(user, policy, [body.method])
+    if not creds:
+        raise HTTPException(400, "No push device enrolled" if body.method == m.CRED_PUSH else "That method isn't available")
+    ip = client_ip(request)
+    try:
+        if body.method == m.CRED_PUSH:
+            pr = authflow.create_push(db, user, {"app": "Self-service portal", "ip": ip, "type": "portal"}, 60, number_match=policy.push_number_match)
+            db.commit()
+            return {"push_id": pr.id, "number": pr.number}
+        authflow.send_oob(db, user, creds[0])
+    except authflow.TooManyPrompts as e:
+        _login_event(db, user.username, ip, "info", body.method, "too many push requests" if body.method == m.CRED_PUSH else "too many codes sent")
+        raise HTTPException(429, str(e)) from e
+    except providers.DeliveryError as e:
+        raise HTTPException(502, "The code could not be sent. Try again or use another method.") from e
     return {"sent": True, "to": cs.mask_phone(creds[0].phone)}
 
 
@@ -172,17 +211,16 @@ def login_send(body: TicketIn, request: Request, db: Session = Depends(get_db)):
 def login_push_status(push_id: str, ticket: str, request: Request, remember: bool = False, db: Session = Depends(get_db)):
     user = _ticket_user(db, ticket)
     pr = db.get(m.PushRequest, push_id)
-    if not pr or pr.user_id != user.id:
+    if not pr or pr.user_id != user.id or pr.context.get("type") != "portal":  # an approval for the VPN must not open the portal
         raise HTTPException(404, "Unknown request")
     if pr.status == "pending" and pr.expires_at < m.utcnow():
-        pr.status = "expired"
+        return {"status": "expired"}  # the phone can no longer answer it
     if pr.status == "approved":
-        authflow.register_success(user)
-        audit.record(db, "portal", "login", actor_type="user", actor=user.username, username=user.username, source_ip=client_ip(request), method="push")
-        pr.status = "consumed"
-        db.commit()
+        if not authflow.consume_push(db, pr.id):
+            db.rollback()
+            return {"status": "consumed"}
+        _claim(db, user, client_ip(request), "push")
         return {"status": "approved", **_session(user, "full", authflow.resolve_policy(db, user).remember_device_days if remember else 0)}
-    db.commit()
     return {"status": pr.status}
 
 
@@ -373,8 +411,12 @@ def test_cred(cred_id: int, body: ConfirmIn, request: Request, user: m.User = De
 def send_test(cred_id: int, request: Request, user: m.User = Depends(portal_user), db: Session = Depends(get_db)):
     c = cs.owned(db, user, cred_id)
     if c.type in (m.CRED_SMS, m.CRED_VOICE):
-        authflow.send_oob(db, user, c)
-        db.commit()
+        try:
+            authflow.send_oob(db, user, c)
+        except authflow.TooManyPrompts as e:
+            raise HTTPException(429, str(e)) from e
+        except providers.DeliveryError as e:
+            raise HTTPException(502, "The code could not be sent.") from e
         return {"sent": True}
     if c.type == m.CRED_PUSH:
         pr = authflow.create_push(db, user, {"app": "Test from portal", "ip": client_ip(request), "type": "test"}, 60,

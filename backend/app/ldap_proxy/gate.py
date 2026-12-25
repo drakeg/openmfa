@@ -1,4 +1,5 @@
-"""Counts sign-in attempts that are being checked right now.
+"""Counts sign-in attempts from one address that are being checked right now, in this process. (Attempts on one account use
+services/attempts.py, which is shared with the portal and RADIUS.)
 
 Failed attempts are only written to the database once they have failed, so a burst of parallel guesses would all read the same
 "attempts so far" and all get through. Every attempt therefore takes a slot first. slot.position is how many attempts with the same

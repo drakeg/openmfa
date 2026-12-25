@@ -22,6 +22,8 @@ docker compose pull && docker compose up -d --build
 ```
 
 ## Alerts and SIEM
+* **Sign-in limits**: an account locks after the policy's lockout threshold, counted over the portal, RADIUS and LDAP together. Attempts that are still being checked count too: under a burst a sign-in waits up to 2 seconds (5 for LDAP) and is then refused with the audit detail `too many sign-ins at once`, which is not a failed attempt. If an API worker is killed in the middle of a sign-in, its slot frees itself after 3 minutes.
+* **Prompt limits**: per user in 10 minutes, 5 push requests that were not approved (`OPENMFA_MAX_PUSH_PROMPTS`) and 5 codes by text or voice (`OPENMFA_MAX_CODES_SENT`); 0 turns a limit off. Over the limit, RADIUS asks for a code instead (or rejects if the policy only allows an appended code). Many `too many push requests` events for one user mean someone may have the password.
 * **Admin → Settings → Alerts**: email addresses and/or a Slack/Teams webhook for push denials (possible attacker with the user's password), lockouts, failed staff sign-ins and temporary codes.
 * **Admin → Settings → Syslog / SIEM**: forwards every audit event (UDP/TCP, RFC 5424 or 3164, facility auth).
 

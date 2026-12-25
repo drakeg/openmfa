@@ -52,5 +52,5 @@ def test_upgrade_downgrade_upgrade(tmp_path):
     assert "ldap_apps" not in _tables(db) and _version(db) == "0009"
     assert "oidc_logout_deliveries" in _tables(db)  # the earlier schema is untouched
 
-    _alembic(db, "upgrade", "head")
+    _alembic(db, "upgrade", "0010")
     assert "ldap_apps" in _tables(db) and _version(db) == "0010"

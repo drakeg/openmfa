@@ -1,7 +1,6 @@
 """Synchronous DB and authentication logic for the LDAP proxy. Every function takes a Session and runs in a worker thread."""
 import ipaddress
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -12,7 +11,7 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..config import get_settings
 from ..deps import recent_ip_failures
-from ..services import audit, authflow, directory
+from ..services import attempts, audit, authflow, directory
 from ..services.otp import verify_any
 from .gate import AttemptGate, Slot
 from .protocol import ResultCode, normalize_bind_name, normalize_dn
@@ -36,7 +35,6 @@ NOT_GUESSES = ("directory unreachable", "directory disabled", "no directory", TL
 GATE_WAIT_SECONDS = 5.0  # how long an attempt waits for earlier ones when the next failures could reach a limit
 GATE_POLL_SECONDS = 0.2
 IP_GATE = AttemptGate()
-USER_GATE = AttemptGate()
 
 
 @dataclass(frozen=True)
@@ -218,28 +216,6 @@ def _otp_creds(user: m.User, policy: m.Policy, types: list[str]) -> list[m.Crede
     return authflow.active_creds(user, policy, types) if types else []  # active_creds treats [] as "every allowed type"
 
 
-def _enter_user_gate(db: Session, user: m.User, policy: m.Policy) -> Slot | None:
-    """Take a slot for one attempt on this account, so parallel guesses cannot pass the lockout threshold. None: still busy after waiting.
-
-    Blocks a worker thread, which is safe: the attempts it waits for already have their own thread until they release their slot."""
-    deadline = time.monotonic() + GATE_WAIT_SECONDS
-    while True:
-        slot = USER_GATE.enter(user.id)
-        try:
-            db.refresh(user)
-            # position 0 always goes ahead: an administrator may have lowered the threshold below the failures already counted
-            if not policy.lockout_threshold or slot.position == 0 or user.failed_attempts + slot.position < policy.lockout_threshold:
-                return slot
-        except BaseException:
-            slot.release()
-            raise
-        slot.release()
-        db.commit()  # do not sit in a transaction while waiting
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(GATE_POLL_SECONDS)
-
-
 def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, ip_slot: Slot | None = None) -> BindOutcome:
     """First factor against the app's directory, then the second factor. Writes exactly one ldap_bind audit row.
 
@@ -252,7 +228,7 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
             s.release()
 
 
-def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, slots: list[Slot]) -> BindOutcome:
+def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, slots: list[Slot | attempts.Slot]) -> BindOutcome:
     def done(ok: bool, detail: str, username: str, *, method: str = "", code: ResultCode = ResultCode.INVALID_CREDENTIALS,
              text: str = GENERIC_FAILURE) -> BindOutcome | None:
         audit.record(db, "auth", BIND_ACTION, result="success" if ok else "failure", actor=app.name, actor_type=ACTOR_TYPE, client=app.name,
@@ -305,11 +281,10 @@ def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, 
     # 4. policy
     policy = authflow.resolve_policy(db, user, app_row)
     if user is not None:
-        db.commit()  # keeps an expired lock that is_locked has just cleared, before the row is read again
-        slot = _enter_user_gate(db, user, policy)
-        if slot is None:
+        try:
+            slots.append(attempts.enter_user(db, user, policy, wait=GATE_WAIT_SECONDS))
+        except attempts.Busy:
             return done(False, USER_BUSY, username, code=ResultCode.BUSY, text="Server busy")
-        slots.append(slot)
         if user.status != "active" or authflow.is_locked(user):  # locked by an attempt that finished while this one waited
             return done(False, "locked or disabled", username)
     ctx = {"source_ip": peer_ip, "client": app.name, "actor_type": ACTOR_TYPE, "actor": app.name}
@@ -379,6 +354,8 @@ def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, 
     # 10. one-time code
     if code is not None:
         ok, method, _ = verify_any(db, user, code, _otp_types(policy))
+        if ok:
+            db.commit()  # the code is used up; the user's row must not stay locked while the directory is asked for the DN
         if not ok:
             authflow.register_failure(db, user, policy, **ctx)
             return done(False, "invalid security code", user.username)
@@ -389,7 +366,10 @@ def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, 
         return done(False, detail, user.username)
 
     # 11. push (blocks until answered or timed out)
-    pr = authflow.create_push(db, user, {"app": app.name, "ip": peer_ip, "type": "ldap"}, policy.push_timeout, number_match=False)
+    try:
+        pr = authflow.create_push(db, user, {"app": app.name, "ip": peer_ip, "type": "ldap"}, policy.push_timeout, number_match=False)
+    except authflow.TooManyPrompts:
+        return done(False, "too many push requests", user.username)
     db.commit()
     for s in slots:  # nothing left to guess, and waiting for a person must not hold up other sign-ins
         s.release()
@@ -397,7 +377,8 @@ def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, 
     db.expire_all()
     if status == "approved":
         return _success(db, app, app_row, user, d, is_dn, bind_dn, ff_password, "push", "", done)
-    authflow.register_failure(db, user, policy, **ctx)
+    if status != "consumed":  # approved, but already used: not a failed attempt
+        authflow.register_failure(db, user, policy, **ctx)
     return done(False, f"push {status}", user.username)
 
 

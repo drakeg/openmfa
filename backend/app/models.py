@@ -182,6 +182,15 @@ class PushRequest(Base):
     responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class AuthAttempt(Base):
+    """A sign-in attempt that is being checked right now (see services/attempts.py)."""
+
+    __tablename__ = "auth_attempts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), index=True)  # what is limited: "user:<id>", "staff:<id>", "ip:<action>:<address>"
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class RadiusState(Base):
     """Server-side state for RADIUS Access-Challenge round trips."""
 

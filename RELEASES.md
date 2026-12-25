@@ -1,5 +1,15 @@
 # Releases
 
+## Unreleased — Sprint 9
+- Parallel sign-in attempts can no longer get past the account lockout in the portal, RADIUS and the staff consoles, or past the per-address limit in the portal and the consoles. The portal, RADIUS and the LDAP proxy share one limit per account
+- A user locked or disabled while a sign-in is being checked is refused
+- One-time codes and push approvals work once, even when used twice at the same moment. A RADIUS challenge cannot be reused after a sign-in
+- At most 5 push requests that were not approved, and 5 codes by text or voice, per user in 10 minutes (new settings `OPENMFA_MAX_PUSH_PROMPTS` and `OPENMFA_MAX_CODES_SENT`; 0 turns a limit off). Help desk checks are not limited
+- Staff accounts locked after 10 failures can no longer finish a sign-in that was already started
+- Under a burst, a sign-in may wait up to 2 seconds and then be asked to try again
+- Wrong codes while adding a phone number are now counted, so a code can be guessed at most 5 times
+- Database migration 0011 (applied at startup)
+
 ## Unreleased — Sprint 8
 - Fixed: **Required group** on a directory never matched with OpenLDAP, so every user was refused. It now works for sign-in and sync
 - LDAP proxy: parallel sign-in attempts can no longer get past the account lockout or the per-address limit

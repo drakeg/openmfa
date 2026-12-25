@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from . import models as m
 from .db import get_db
 from .security import read_session
+from .services import attempts
 
 ROLE_RANK = {"auditor": 0, "helpdesk": 1, "admin": 2, "superadmin": 3}
 
@@ -63,13 +64,21 @@ def recent_ip_failures(db: Session, ip: str, actions: tuple[str, ...], ignore_de
     return db.scalar(q) or 0
 
 
-def check_ip_rate(db: Session, ip: str, actions: tuple[str, ...]) -> None:
-    """Throttle an IP after too many recent failed sign-ins."""
+def ip_attempt(db: Session, ip: str, action: str) -> attempts.Slot:
+    """Take a slot for one sign-in from this address, or raise 429 after too many recent failures. Attempts that are still being checked
+    count too, so parallel guesses cannot pass the limit. Use as a context manager around the attempt, including its commit."""
     if not ip:
-        return
-    n = recent_ip_failures(db, ip, actions)
-    if n >= RATE_MAX_FAILURES:
-        raise HTTPException(429, f"Too many failed attempts from your network. Try again in {RATE_WINDOW_MIN} minutes.")
+        return attempts.Slot()
+    try:
+        return attempts.enter(db, f"ip:{action}:{ip}"[:200], lambda: recent_ip_failures(db, ip, (action,)), RATE_MAX_FAILURES)
+    except attempts.LimitReached as e:
+        raise HTTPException(429, f"Too many failed attempts from your network. Try again in {RATE_WINDOW_MIN} minutes.") from e
+    except attempts.Busy as e:
+        raise busy() from e
+
+
+def busy() -> HTTPException:
+    return HTTPException(429, "Too many sign-ins at once. Wait a moment and try again.", headers={"Retry-After": "2"})
 
 
 def _bearer(authorization: str) -> str:

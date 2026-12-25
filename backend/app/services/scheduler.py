@@ -22,6 +22,7 @@ _stop = threading.Event()
 def cleanup(db) -> dict:
     now = m.utcnow()
     res = {
+        "auth_attempts": db.execute(delete(m.AuthAttempt).where(m.AuthAttempt.expires_at < now)).rowcount,
         "radius_states": db.execute(delete(m.RadiusState).where(m.RadiusState.expires_at < now)).rowcount,
         "push_requests": db.execute(delete(m.PushRequest).where(m.PushRequest.expires_at < now - timedelta(days=7))).rowcount,
         "otp_challenges": db.execute(delete(m.OtpChallenge).where(m.OtpChallenge.expires_at < now - timedelta(days=1))).rowcount,
@@ -49,13 +50,21 @@ def due_syncs(db) -> list[m.Directory]:
     return out
 
 
+def _my_turn(db) -> bool:
+    """One worker at a time. Held until commit."""
+    if engine.dialect.name != "postgresql":
+        return True
+    return bool(db.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": LOCK_ID}).scalar())
+
+
 def tick() -> None:
     with SessionLocal() as db:
-        if engine.dialect.name == "postgresql":
-            got = db.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": LOCK_ID}).scalar()
-            if not got:
-                return
+        if not _my_turn(db):
+            return
         cleanup(db)
+        db.commit()  # a directory sync can take minutes, and sign-ins must not wait for the rows deleted here
+        if not _my_turn(db):
+            return
         for d in due_syncs(db):
             r = directory.sync(db, d)
             audit.record(db, "system", "directory_synced", result="success" if r["ok"] else "failure", detail=f"{d.name} (scheduled): {r['message']}")
