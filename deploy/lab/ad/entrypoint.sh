@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates the domain and its users on first start, then runs the domain controller.
 set -euo pipefail
+export LC_ALL=C.UTF-8
 : "${LAB_AD_ADMIN_PASSWORD:?}" "${LAB_AD_BIND_PASSWORD:?}"
 READY=/run/lab-ad-ready
 DONE=/var/lib/samba/.lab-provisioned
@@ -36,6 +37,7 @@ if [ ! -f "$DONE" ]; then
     i=$((i + 1))
     add "chk-$u" Check "$u" "+155501000$i"
   done
+  samba-tool user create chk-accent 'Pässwört-€-2026' --given-name=Check --surname=accent --mail-address=chk-accent@lab.openmfa.test >/dev/null
   samba-tool group addmembers "VPN Admins" alice,chk-group >/dev/null
   touch "$DONE"
 fi

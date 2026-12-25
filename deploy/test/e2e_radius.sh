@@ -9,7 +9,7 @@ WORK=$(mktemp -d); export WORK
 export OPENMFA_DATABASE_URL="sqlite:///$WORK/e2e.db" OPENMFA_SECRET_KEY="ci-secret-key-0123456789abcdef0123" \
        OPENMFA_RADIUS_API_KEY="ci-radius-key" OPENMFA_ADMIN_PASSWORD='Ci!AdminPass123' \
        OPENMFA_API_URL="http://127.0.0.1:8000" OPENMFA_LOCAL_RADIUS_SECRET="testing123"
-fail() { echo "FAIL: $*"; echo "$LAST"; tail -50 "$WORK/radius.log" || true; tail -30 "$WORK/api.log" || true; exit 1; }
+fail() { echo "FAIL: $*"; echo "${LAST:-${OUT:-}}"; tail -50 "$WORK/radius.log" || true; tail -30 "$WORK/api.log" || true; exit 1; }
 cleanup() { kill "${API_PID:-0}" "${RAD_PID:-0}" 2>/dev/null || true; }
 trap cleanup EXIT
 
@@ -41,6 +41,8 @@ d = c.post("/api/portal/login", json={"username": "alice", "password": "Alice!Pa
 UH = {"Authorization": "Bearer " + d["token"]}
 e = c.post("/api/portal/credentials", json={"type": "totp"}, headers=UH).json()
 assert c.post(f"/api/portal/credentials/{e['credential']['id']}/confirm", json={"code": pyotp.TOTP(e["secret"]).now()}, headers=UH).status_code == 200
+# user "uma": no sign-in method, so the refusal tells whether the password was right
+assert c.post("/api/admin/users", json={"username": "uma", "password": "Pässwört-€-1"}, headers=H).status_code == 200
 # user "bob": group with reply attributes, policy with number-matching push, paired device
 g = c.post("/api/admin/groups", json={"name": "vpn-admins", "reply_attributes": {"Class": "vpn-admins", "Filter-Id": "full-access"}}, headers=H).json()
 p = c.post("/api/admin/policies", json={"name": "nm", "push_number_match": True}, headers=H).json()
@@ -107,7 +109,10 @@ assert r["status"] == "approved", r
 PY
 ) || fail "device approval"
 echo "User-Name=bob,State=$STATE,Message-Authenticator=0x00" | rc | grep -q "Access-Accept" || fail "number-match push not accepted"
-echo "9. API down -> fail closed"
+echo "9. accented letters in a password, and binary attributes from the NAS"
+OUT=$(printf 'User-Name="uma",User-Password="Pässwört-€-1",Message-Authenticator=0x00\n' | rc)
+echo "$OUT" | grep -q "No sign-in method enrolled" || fail "accented password not understood"
+echo "10. API down -> fail closed"
 kill $API_PID; sleep 1
 echo 'User-Name=alice,User-Password=Alice!Pass1' | rc | grep -q "Access-Reject" || fail "did not fail closed"
 echo "ALL RADIUS E2E CHECKS PASSED"

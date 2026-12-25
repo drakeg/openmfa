@@ -181,6 +181,53 @@ def test_gateway_token_is_encrypted_and_never_shown(client, staff_token, gateway
         assert "tok" != db.get(m.Setting, "sms").value["webhook_token"]
 
 
+# ---------------- what FreeRADIUS sends ----------------
+
+NOISE = bytes(range(1, 32)) + bytes(range(127, 256)) + b'"\\'  # a binary attribute such as Message-Authenticator
+
+
+def rlm_rest(values: dict[str, bytes], signed_char: bool) -> bytes:
+    """A request body written the way FreeRADIUS 3.2 writes it. signed_char: Intel/AMD. Otherwise ARM."""
+    def enc(raw: bytes) -> bytes:
+        out = b""
+        for b in raw:
+            if b in b'"\\':
+                out += b"\\" + bytes([b])
+            elif b < 0x20 or (b >= 0x80 and signed_char):
+                out += b"\\u%04X" % b
+            else:
+                out += bytes([b])
+        return out
+    return b"{" + b",".join(b'"%s":{"type":"string","value":["%s"]}' % (k.encode(), enc(v)) for k, v in values.items()) + b"}"
+
+
+@pytest.mark.parametrize("signed_char", [True, False], ids=["intel", "arm"])
+@pytest.mark.parametrize("password", ["Plain-Pass-1", "P\u00e4ssw\u00f6rt-\u20ac\U0001f600", '\\u00C3\\"\\'])
+def test_radius_reads_every_byte_freeradius_sends(client, make_user, password, signed_char):
+    _, name = make_user(password=password)
+    def answer(pw: str) -> dict:
+        body = rlm_rest({"User-Name": name.encode(), "User-Password": pw.encode(), "Message-Authenticator": NOISE, "Tmp-String-9": b"radius-test-key"}, signed_char)
+        r = client.post("/api/radius/authenticate", content=body, headers={"User-Agent": "FreeRADIUS 3.2.8", "Content-Type": "application/json"})
+        assert r.status_code == 200, r.text
+        return r.json()
+    # the user has no sign-in method, so the answer tells whether the password was understood
+    assert "No sign-in method" in answer(password)["reply:Reply-Message"]
+    assert answer(password + "x")["reply:Reply-Message"] == "Authentication failed"
+
+
+def test_radius_other_clients_send_ordinary_json(client, make_user):
+    _, name = make_user(password="P\u00e4ss-\u00c3\u00a4-1")
+    r = client.post("/api/radius/authenticate", json={"username": name, "password": "P\u00e4ss-\u00c3\u00a4-1", "api_key": "radius-test-key"})
+    assert "No sign-in method" in r.json()["reply:Reply-Message"]
+
+
+@pytest.mark.parametrize("body", [b"", b"[]", b"{", b'"x"'])
+def test_radius_refuses_a_body_that_is_not_an_object(client, body):
+    ua = {"User-Agent": "FreeRADIUS 3.2.8"}
+    assert client.post("/api/radius/authenticate", content=body, headers=ua).status_code == 401
+    assert client.post("/api/radius/authenticate", content=body, headers=ua | {"X-API-Key": "radius-test-key"}).status_code == 400
+
+
 # ---------------- directory groups ----------------
 
 BASE = "dc=map,dc=test"

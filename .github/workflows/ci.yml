@@ -102,7 +102,7 @@ jobs:
 
   test-lab:
     name: Test lab (AD-compatible directory, RADIUS, LDAP, OIDC, SAML)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04-arm  # the other jobs run on Intel; FreeRADIUS behaves differently on ARM
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7

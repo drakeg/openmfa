@@ -7,6 +7,8 @@ Response contract: always HTTP 200 with rlm_rest JSON attributes.
 The unlang in deploy/freeradius/sites-available/openmfa maps these to handled/reject/ok.
 """
 import ipaddress
+import json
+import re
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -30,13 +32,40 @@ VOICE_WORDS = {"3", "voice", "call", "v"}
 MAX_ROUNDS = 5
 
 
+_BYTE_ESCAPE = re.compile(rb"\\(?:u00([89A-Fa-f][0-9A-Fa-f])|.)", re.DOTALL)
+
+
+async def read_body(request: Request) -> dict:
+    """The JSON body. Raises ValueError if it is not a JSON object.
+
+    FreeRADIUS writes attribute values byte by byte, and what comes out depends on the processor. On Intel/AMD every byte from 0x80 becomes
+    an escape of its own, so one accented letter arrives as two characters. On ARM such bytes are sent as they are, which is not even valid
+    JSON for binary attributes such as Message-Authenticator. Turn both back into the original bytes and read those as UTF-8."""
+    raw = await request.body()
+    if request.headers.get("user-agent", "").startswith("FreeRADIUS"):
+        raw = _BYTE_ESCAPE.sub(lambda x: bytes([int(x[1], 16)]) if x[1] else x[0], raw)
+        body = json.loads(raw.decode("utf-8", "replace"), strict=False)
+    else:
+        body = json.loads(raw)
+    if not isinstance(body, dict):
+        raise ValueError("not a JSON object")
+    return body
+
+
+async def json_body(request: Request) -> dict:
+    try:
+        return await read_body(request)
+    except ValueError as e:
+        raise HTTPException(400, "The request body must be a JSON object") from e
+
+
 async def require_radius_key(request: Request, db: Session = Depends(get_db), x_api_key: str = Header(default="")) -> None:
     """API key from the X-API-Key header, or from the Tmp-String-9 attribute that the
     FreeRADIUS virtual server adds to the JSON body (rlm_rest 3.2 can't set custom headers)."""
     key = x_api_key
     if not key and request.method == "POST":
         try:
-            key = _val(await request.json(), "Tmp-String-9", "api_key")
+            key = _val(await read_body(request), "Tmp-String-9", "api_key")
         except ValueError:
             key = ""
     if key and ct_equal(key, get_settings().radius_api_key):
@@ -377,7 +406,7 @@ def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client
 
 @router.post("/authenticate", dependencies=[Depends(require_radius_key)])
 async def radius_authenticate(request: Request, db: Session = Depends(get_db)):
-    body = await request.json()
+    body = await json_body(request)
     from starlette.concurrency import run_in_threadpool
 
     return await run_in_threadpool(authenticate, db, body)
@@ -385,7 +414,7 @@ async def radius_authenticate(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/accounting", dependencies=[Depends(require_radius_key)])
 async def radius_accounting(request: Request, db: Session = Depends(get_db)):
-    body = await request.json()
+    body = await json_body(request)
     audit.record(
         db, "auth", "radius_accounting", result="info", actor_type="radius",
         username=_val(body, "User-Name"), client=_val(body, "FreeRADIUS-Client-Shortname"),

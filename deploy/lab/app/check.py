@@ -55,6 +55,12 @@ def expect(got, want, what: str = "") -> None:
     assert got == want, f"{what + ': ' if what else ''}expected {want!r}, got {got!r}"
 
 
+def refused(r: "lablib.RadiusReply", message: str) -> None:
+    """Refused for the right reason: when OpenMFA cannot be reached, everybody is refused, which proves nothing."""
+    expect(r.result, "Access-Reject")
+    assert message in r.message, f"refused, but with {r.message!r} instead of {message!r}"
+
+
 def reset() -> None:
     with SessionLocal() as db:
         for u in db.scalars(select(m.User).where(m.User.username.like("chk-%"))).all():
@@ -188,7 +194,7 @@ def main() -> int:
 
     @check("VPN: wrong password is refused")
     def _():
-        expect(lablib.radius("chk-radius", "wrong").result, "Access-Reject")
+        refused(lablib.radius("chk-radius", "wrong"), "Authentication failed")
 
     @check("VPN: right password, then a wrong code, then the right code")
     def _():
@@ -201,7 +207,7 @@ def main() -> int:
         r3 = lablib.radius("chk-radius", code, r2.state)
         assert r3.accepted, f"right code: {r3.result} {r3.message}"
         expect(r3.attributes, {}, "attributes of a regular user")
-        expect(lablib.radius("chk-radius", PW + code).result, "Access-Reject", "same code again")
+        refused(lablib.radius("chk-radius", PW + code), "Invalid security code")
 
     @check("VPN: password and code in one field, and the group's attributes are returned")
     def _():
@@ -211,15 +217,27 @@ def main() -> int:
 
     @check("VPN: a user without a sign-in method is refused")
     def _():
-        expect(lablib.radius("chk-none", PW).result, "Access-Reject")
+        refused(lablib.radius("chk-none", PW), "No sign-in method enrolled")
 
     @check("VPN: a user disabled in the directory is refused")
     def _():
-        expect(lablib.radius("carol", PW).result, "Access-Reject")
+        refused(lablib.radius("carol", PW), "disabled")
+
+    @check("VPN: a password with accented letters works")
+    def _():
+        refused(lablib.radius("chk-accent", "Pässwört-€-2026"), "No sign-in method enrolled")  # the password was right
+        refused(lablib.radius("chk-accent", "Passwort-€-2026"), "Authentication failed")
 
     @check("VPN: accounting is recorded")
     def _():
-        assert lablib.accounting("chk-radius", "lab-check"), "no Accounting-Response"
+        session = f"lab-{os.urandom(6).hex()}"
+        assert lablib.accounting("chk-radius", session), "no Accounting-Response"
+        for _ in range(20):
+            with SessionLocal() as db:
+                if db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == "radius_accounting", m.AuditEvent.detail.contains(session))):
+                    return
+            time.sleep(0.25)
+        raise AssertionError("answered, but not in the audit log")
 
     @check("Push: approve signs in, deny does not")
     def _():
@@ -293,8 +311,8 @@ def main() -> int:
     def _():
         t = Totp("chk-lock")
         for _ in range(5):
-            expect(lablib.radius("chk-lock", "wrong").result, "Access-Reject")
-        expect(lablib.radius("chk-lock", PW + t.code()).result, "Access-Reject", "right password and code after the lock")
+            refused(lablib.radius("chk-lock", "wrong"), "Authentication failed")
+        refused(lablib.radius("chk-lock", PW + t.code()), "locked")
         wait_mail("admins@lab.openmfa.test", begin, "chk-lock")
 
     @check("Audit log has the sign-ins")
