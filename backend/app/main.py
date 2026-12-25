@@ -26,9 +26,13 @@ def bootstrap() -> None:
     with SessionLocal() as db:
         authflow.default_policy(db)
         if not db.scalar(select(m.StaffUser.id).limit(1)):
-            db.add(m.StaffUser(username=s.admin_user, display_name="Administrator", role="superadmin",
-                               password_hash=hash_password(s.admin_password), must_change_password=True))
-            log.warning("Created bootstrap super-admin '%s'. Sign in to /admin and change the password.", s.admin_user)
+            if s.admin_password:
+                db.add(m.StaffUser(username=s.admin_user, display_name="Administrator", role="superadmin",
+                                   password_hash=hash_password(s.admin_password), must_change_password=True))
+                log.warning("Created bootstrap super-admin '%s'. Sign in to /admin and change the password.", s.admin_user)
+            else:
+                log.warning("No administrator yet. Open %s/admin now to create one: until then, anyone who can reach it can.",
+                            s.public_url.rstrip("/"))
         db.execute(delete(m.RadiusState).where(m.RadiusState.expires_at < m.utcnow()))
         db.commit()
     if s.secret_key.startswith("change-me") or s.radius_api_key.startswith("change-me"):

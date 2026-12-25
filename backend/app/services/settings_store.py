@@ -15,13 +15,14 @@ DEFAULTS: dict[str, dict] = {
         "support_phone": "",
         "portal_message": "Manage the sign-in methods that protect your account.",
     },
-    "sms": {"provider": "console", "twilio_sid": "", "twilio_token": "", "twilio_from": "", "message": "{org} security code: {code}"},
+    "sms": {"provider": "console", "twilio_sid": "", "twilio_token": "", "twilio_from": "", "webhook_url": "", "webhook_token": "",
+            "message": "{org} security code: {code}"},
     "email": {"provider": "console", "host": "", "port": 587, "username": "", "password": "", "from_addr": "", "starttls": True},
     "enrollment": {"invite_hours": 72, "issuer": "OpenMFA"},
     "alerts": {"emails": "", "webhook_url": "", "on_push_denied": True, "on_lockout": True, "on_staff_login_failure": True, "on_temp_code": False, "on_emergency_mode": True},
     "syslog": {"enabled": False, "host": "", "port": 514, "protocol": "udp", "format": "rfc5424"},
 }
-SECRET_FIELDS = {"sms": ["twilio_token"], "email": ["password"]}
+SECRET_FIELDS = {"sms": ["twilio_token", "webhook_token"], "email": ["password"]}
 
 
 def get(db: Session, key: str, reveal: bool = True) -> dict:

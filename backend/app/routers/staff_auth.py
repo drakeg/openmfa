@@ -5,7 +5,8 @@ from contextlib import contextmanager
 import pyotp
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -90,6 +91,71 @@ def _failed(db: Session, s: m.StaffUser | None, username: str, ip: str, detail: 
     db.commit()
 
 
+def _enroll_step(db: Session, s: m.StaffUser) -> dict:
+    """The authenticator app to scan before the first sign-in can finish."""
+    if not s.totp_secret_enc:
+        s.totp_secret_enc = encrypt(pyotp.random_base32(32))
+        db.commit()
+    secret = decrypt(s.totp_secret_enc)
+    uri = pyotp.TOTP(secret).provisioning_uri(name=s.username, issuer_name=f"{get_settings().issuer} Admin")
+    return {"enroll_required": True, "ticket": make_session(str(s.id), "staff-mfa", minutes=5), "secret": secret, "qr": qr(uri)}
+
+
+# ---------------- first-run setup ----------------
+
+SETUP_LOCK = "staff_setup_lock"  # m.Setting row that only exists inside the setup transaction
+
+
+class SetupIn(BaseModel):
+    username: str
+    password: str
+    email: str = ""
+
+
+def _setup_needed(db: Session) -> bool:
+    return db.scalar(select(m.StaffUser.id).limit(1)) is None
+
+
+@router.get("/setup")
+def setup_status(db: Session = Depends(get_db)):
+    return {"needed": _setup_needed(db)}
+
+
+@router.post("/setup")
+def setup(body: SetupIn, request: Request, db: Session = Depends(get_db)):
+    """Create the first administrator. Open to anyone who can reach the server, but only while there is no staff account at all."""
+    done = HTTPException(409, "An administrator already exists. Sign in instead.")
+    if not _setup_needed(db):
+        raise done
+    username, email = body.username.strip(), body.email.strip()
+    if not 1 <= len(username) <= 150:
+        raise HTTPException(400, "Choose a username")
+    if len(body.password) < 12:
+        raise HTTPException(400, "Use at least 12 characters")
+    if len(email) > 255 or (email and "@" not in email):
+        raise HTTPException(400, "Enter a valid email address")
+    pw = hash_password(body.password)
+    # Parallel requests wait for each other on this row, so the check below sees an administrator another one has just created.
+    db.rollback()
+    try:
+        db.add(m.Setting(key=SETUP_LOCK, value={}))
+        db.flush()
+        if not _setup_needed(db):
+            db.rollback()
+            raise done
+        s = m.StaffUser(username=username, display_name=username, email=email, role="superadmin", password_hash=pw,
+                        totp_secret_enc=encrypt(pyotp.random_base32(32)))
+        db.add(s)
+        audit.record(db, "admin", "staff_setup", actor_type="staff", actor=username, source_ip=client_ip(request), detail="first administrator created")
+        db.flush()
+        db.execute(delete(m.Setting).where(m.Setting.key == SETUP_LOCK))
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise done from e
+    return _enroll_step(db, s)
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
@@ -106,15 +172,9 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         with _staff_attempt(db, s, ip) as allowed:
             if not allowed or not verify_password(body.password, s.password_hash):
                 raise refuse(s)
-        ticket = make_session(str(s.id), "staff-mfa", minutes=5)
         if not s.mfa_enrolled:
-            if not s.totp_secret_enc:
-                s.totp_secret_enc = encrypt(pyotp.random_base32(32))
-                db.commit()
-            secret = decrypt(s.totp_secret_enc)
-            uri = pyotp.TOTP(secret).provisioning_uri(name=s.username, issuer_name=f"{get_settings().issuer} Admin")
-            return {"enroll_required": True, "ticket": ticket, "secret": secret, "qr": qr(uri)}
-        return {"mfa_required": True, "ticket": ticket, "passkey": bool(s.passkeys)}
+            return _enroll_step(db, s)
+        return {"mfa_required": True, "ticket": make_session(str(s.id), "staff-mfa", minutes=5), "passkey": bool(s.passkeys)}
 
 
 @router.post("/login/verify")

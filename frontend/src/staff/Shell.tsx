@@ -2,7 +2,7 @@ import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { ago, api, session } from "../api";
 import { createPasskey, usePasskey, webauthnSupported } from "../webauthn";
-import { CodeInput, Err, Field, Icon, Logo, Modal, ThemeToggle, useBrand, useToast } from "../ui";
+import { CodeInput, Err, Field, Icon, Logo, Modal, SkeletonCard, ThemeToggle, useBrand, useToast } from "../ui";
 import { EmergencyBanner, EmergencyProvider } from "./Emergency";
 
 export type Staff = { id: number; username: string; display_name: string; role: string; must_change_password: boolean };
@@ -39,6 +39,8 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
   const [step, setStep] = useState<any>(null);
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
+  const [setup, setSetup] = useState<boolean | null>(null);
+  useEffect(() => { api<{ needed: boolean }>("/api/staff/setup").then((r) => setSetup(r.needed)).catch(() => setSetup(false)); }, []);
   async function first(e: FormEvent) {
     e.preventDefault();
     setErr("");
@@ -68,7 +70,9 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
       <div className="auth-card">
         <div className="logo" style={{ color: "#fff" }}><Logo /> <div>{title}<div className="small" style={{ color: "#8ea0d6", fontWeight: 500 }}>{b.org_name} · {b.product_name}</div></div></div>
         <div className="card">
-          {!step ? (
+          {setup === null ? <SkeletonCard /> : setup && !step ? (
+            <FirstAdmin onCreated={(s) => { setSetup(false); setStep(s); }} onExists={() => setSetup(false)} />
+          ) : !step ? (
             <form className="stack" onSubmit={first}>
               <h1>Staff sign-in</h1>
               <Err e={err} />
@@ -95,6 +99,38 @@ function StaffLogin({ title, onDone }: { title: string; onDone: (s: Staff) => vo
         </div>
       </div>
     </div>
+  );
+}
+
+/** Shown while the server has no staff account at all: creates the first administrator, then goes straight to the authenticator step. */
+function FirstAdmin({ onCreated, onExists }: { onCreated: (step: any) => void; onExists: () => void }) {
+  const [u, setU] = useState("");
+  const [mail, setMail] = useState("");
+  const [p1, setP1] = useState("");
+  const [p2, setP2] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  async function go(e: FormEvent) {
+    e.preventDefault();
+    if (p1 !== p2) return setErr("Passwords don't match");
+    setErr(""); setBusy(true);
+    try { onCreated(await api("/api/staff/setup", { body: { username: u, email: mail, password: p1 } })); } catch (e: any) {
+      if (e.status === 409) { toast(e.message, true); onExists(); } else setErr(e.message);
+    }
+    setBusy(false);
+  }
+  return (
+    <form className="stack" onSubmit={go}>
+      <h1>Create the administrator</h1>
+      <p className="muted">This server has no administrator yet. The account you create here has full access.</p>
+      <Err e={err} />
+      <Field label="Username"><input autoFocus required value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" /></Field>
+      <Field label="Email (optional)"><input type="email" value={mail} onChange={(e) => setMail(e.target.value)} autoComplete="email" /></Field>
+      <Field label="Password" hint="At least 12 characters."><input type="password" required value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" /></Field>
+      <Field label="Confirm password"><input type="password" required value={p2} onChange={(e) => setP2(e.target.value)} autoComplete="new-password" /></Field>
+      <button className="btn primary block lg" disabled={busy}>Create administrator</button>
+    </form>
   );
 }
 

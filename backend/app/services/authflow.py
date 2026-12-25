@@ -114,6 +114,7 @@ def check_first_factor(db: Session, username: str, password: str, directory_id: 
             user.email = info["email"] or user.email
             user.phone = info["phone"] or user.phone
             user.display_name = info["display_name"] or user.display_name
+            directory.map_group(db, d, user, info["groups"])
         return user, bool(info)
     q = select(m.Directory).where(m.Directory.enabled.is_(True), m.Directory.auto_provision.is_(True)).order_by(m.Directory.priority)
     if directory_id is not None:
@@ -128,6 +129,7 @@ def check_first_factor(db: Session, username: str, password: str, directory_id: 
             )
             db.add(user)
             db.flush()
+            directory.map_group(db, d, user, info["groups"])
             audit.record(db, "system", "user_provisioned", username=user.username, detail=f"from directory {d.name}")
             return user, True
     return None, False

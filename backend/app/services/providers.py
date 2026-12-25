@@ -33,6 +33,20 @@ def _twilio(cfg: dict, path: str, data: dict) -> None:
         raise DeliveryError(f"Twilio error {r.status_code}: {r.text[:200]}")
 
 
+def _gateway(cfg: dict, kind: str, to: str, message: str, code: str) -> None:
+    """Any HTTP gateway (the company's own SMS service, or the test lab's inbox): one JSON POST per message, any 2xx answer = accepted."""
+    url = (cfg.get("webhook_url") or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise DeliveryError("The SMS gateway address is not set (Settings, SMS / voice)")
+    headers = {"Authorization": f"Bearer {cfg['webhook_token']}"} if cfg.get("webhook_token") else {}
+    try:
+        r = httpx.post(url, json={"type": kind, "to": to, "message": message, "code": code}, headers=headers, timeout=10)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise DeliveryError(f"SMS gateway: {e}") from e
+    if not 200 <= r.status_code < 300:
+        raise DeliveryError(f"SMS gateway answered {r.status_code}")
+
+
 def send_sms(db: Session, to: str, code: str) -> None:
     cfg = settings_store.get(db, "sms")
     org = settings_store.get(db, "branding")["org_name"]
@@ -40,6 +54,8 @@ def send_sms(db: Session, to: str, code: str) -> None:
     _remember("sms", to, body)
     if cfg["provider"] == "twilio":
         _twilio(cfg, "Messages", {"To": to, "From": cfg["twilio_from"], "Body": body})
+    elif cfg["provider"] == "webhook":
+        _gateway(cfg, "sms", to, body, code)
     else:
         log.warning("[console sms] to=%s %s", to, body)
 
@@ -51,6 +67,8 @@ def send_voice(db: Session, to: str, code: str) -> None:
     if cfg["provider"] == "twilio":
         twiml = f"<Response><Say>Your security code is {escape(spoken)}. Again, {escape(spoken)}.</Say></Response>"
         _twilio(cfg, "Calls", {"To": to, "From": cfg["twilio_from"], "Twiml": twiml})
+    elif cfg["provider"] == "webhook":
+        _gateway(cfg, "voice", to, f"Your security code is {spoken}. Again, {spoken}.", code)
     else:
         log.warning("[console voice] to=%s code=%s", to, code)
 

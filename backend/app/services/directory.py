@@ -1,5 +1,6 @@
 """LDAP / Active Directory integration (first-factor validation, lookup and user sync)."""
 import logging
+import re
 import ssl
 import threading
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from ..security import decrypt
-from . import backchannel
+from . import audit, backchannel
 
 log = logging.getLogger("openmfa.directory")
 
@@ -88,6 +89,33 @@ def _search_user(conn: Connection, d: m.Directory, username: str) -> dict | None
     if len(conn.entries) != 1:
         return None
     return _attrs(d, conn.entries[0])
+
+
+def _norm_dn(dn: str) -> str:
+    return re.sub(r"\s*([,=])\s*", r"\1", dn.strip()).lower()
+
+
+def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str]) -> None:
+    """Put a directory user in the OpenMFA group whose "LDAP group DN" they are a direct member of (the first one, by id).
+
+    A user who no longer matches leaves a mapped group, so removing someone in the directory takes effect at the next sign-in or sync.
+    Groups without a DN are assigned by hand and never touched, unless the user matches a mapped group."""
+    if d.kind == "radius":
+        return  # a RADIUS server does not tell us about groups
+    mapped = db.scalars(select(m.Group).where(m.Group.ldap_group_dn != "").order_by(m.Group.id)).all()
+    if not mapped:
+        return
+    have = {_norm_dn(g) for g in member_of}
+    match = next((g for g in mapped if g.ldap_group_dn.strip() and _norm_dn(g.ldap_group_dn) in have), None)
+    old = user.group
+    if match is None and (old is None or not old.ldap_group_dn.strip()):
+        return
+    if match is not None and old is not None and match.id == old.id:
+        return
+    user.group = match
+    user.group_id = match.id if match else None
+    audit.record(db, "system", "user_group_mapped", username=user.username,
+                 detail=f"{old.name if old else 'no group'} -> {match.name if match else 'no group'} (directory {d.name})")
 
 
 def lookup(d: m.Directory, username: str) -> dict | None:
@@ -185,8 +213,9 @@ def sync(db: Session, d: m.Directory) -> dict:
                     v = v[0] if v else ""
                 return str(v or "")
 
-            groups = [str(g).lower() for g in (attrs.get("memberOf") or [])]
-            if d.required_group_dn and d.required_group_dn.lower() not in groups:
+            member_of = attrs.get("memberOf") or []
+            groups = [str(g) for g in (member_of if isinstance(member_of, list) else [member_of])]
+            if d.required_group_dn and d.required_group_dn.lower() not in [g.lower() for g in groups]:
                 continue
             uname = first(d.username_attr)
             if not uname:
@@ -203,6 +232,7 @@ def sync(db: Session, d: m.Directory) -> dict:
             u.email = first(d.email_attr)
             u.display_name = first(d.display_attr)
             u.phone = first(d.phone_attr) or u.phone
+            map_group(db, d, u, groups)
             was_disabled = u.status == "disabled"
             u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
             if u.status == "disabled" and not was_disabled and u.id is not None:

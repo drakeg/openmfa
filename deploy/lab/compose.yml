@@ -1,0 +1,89 @@
+# Test lab: added on top of the normal docker-compose.yml by lab.sh, as its own project (openmfa-lab) with its own data.
+# Never use this file for a real installation: the demo users have published passwords.
+services:
+  openmfa:
+    image: openmfa-lab:local
+    environment:
+      OPENMFA_PUBLIC_URL: ${LAB_PUBLIC_URL:?run lab.sh}
+      OPENMFA_ISSUER: OpenMFA Lab
+      OPENMFA_LAB: "1"
+      PYTHONPATH: /app
+      LAB_APPS_URL: ${LAB_APPS_URL}
+      LAB_RADIUS_SECRET: ${LAB_RADIUS_SECRET}
+      LAB_OIDC_SECRET: ${LAB_OIDC_SECRET}
+      LAB_AD_BIND_PASSWORD: ${LAB_AD_BIND_PASSWORD}
+      LAB_HOOK_TOKEN: ${LAB_HOOK_TOKEN}
+    ports: !override ["${LAB_BIND:-127.0.0.1}:${LAB_HTTP_PORT:-18080}:8000"]
+    volumes: ["./deploy/lab/app:/lab:ro"]
+
+  freeradius:
+    image: openmfa-lab-freeradius:local
+    environment:
+      OPENMFA_CLIENT_SYNC_SECONDS: "5"
+    ports: !override
+      - "${LAB_BIND:-127.0.0.1}:${LAB_RADIUS_PORT:-11812}:1812/udp"
+      - "${LAB_BIND:-127.0.0.1}:${LAB_ACCT_PORT:-11813}:1813/udp"
+
+  # Active Directory-compatible domain controller (Samba), domain lab.openmfa.test
+  ad:
+    build: ./deploy/lab/ad
+    image: openmfa-lab-ad:local
+    hostname: dc1
+    restart: unless-stopped
+    environment:
+      LAB_AD_ADMIN_PASSWORD: ${LAB_AD_ADMIN_PASSWORD:?run lab.sh}
+      LAB_AD_BIND_PASSWORD: ${LAB_AD_BIND_PASSWORD}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/lab-ad-ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  # Throwaway certificate for the LDAP proxy
+  certs:
+    image: openmfa-lab:local
+    user: "0"
+    restart: "no"
+    command: ["python", "/lab/certs.py", "/tls"]
+    volumes: ["./deploy/lab/app:/lab:ro", "labtls:/tls"]
+
+  ldap-proxy:
+    image: openmfa-lab:local
+    depends_on:
+      certs: { condition: service_completed_successfully }
+    volumes: ["labtls:/tls:ro"]
+    ports: !override
+      - "${LAB_BIND:-127.0.0.1}:${LAB_LDAP_PORT:-10389}:1389"
+      - "${LAB_BIND:-127.0.0.1}:${LAB_LDAPS_PORT:-10636}:1636"
+
+  # Inbox for everything OpenMFA sends: email, text messages, voice calls and alerts
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports: ["${LAB_BIND:-127.0.0.1}:${LAB_MAIL_PORT:-18082}:8025"]
+
+  # Sample applications to sign in to: VPN (RADIUS), OIDC, SAML and LDAP
+  lab-apps:
+    image: openmfa-lab:local
+    restart: unless-stopped
+    depends_on: { openmfa: { condition: service_healthy } }
+    working_dir: /lab
+    command: ["uvicorn", "apps:app", "--host", "0.0.0.0", "--port", "9000", "--log-level", "warning"]
+    environment:
+      PYTHONPATH: /lab
+      LAB_PUBLIC_URL: ${LAB_PUBLIC_URL}
+      LAB_APPS_URL: ${LAB_APPS_URL}
+      LAB_MAIL_URL: ${LAB_MAIL_URL}
+      LAB_RADIUS_SECRET: ${LAB_RADIUS_SECRET}
+      LAB_OIDC_SECRET: ${LAB_OIDC_SECRET}
+      LAB_HOOK_TOKEN: ${LAB_HOOK_TOKEN}
+    volumes: ["./deploy/lab/app:/lab:ro"]
+    ports: ["${LAB_BIND:-127.0.0.1}:${LAB_APPS_PORT:-18081}:9000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9000/health',timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+volumes:
+  labtls:

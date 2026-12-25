@@ -23,7 +23,7 @@ services:
       OPENMFA_SECRET_KEY: ${OPENMFA_SECRET_KEY:?set in .env}
       OPENMFA_RADIUS_API_KEY: ${OPENMFA_RADIUS_API_KEY:?set in .env}
       OPENMFA_ADMIN_USER: ${OPENMFA_ADMIN_USER:-admin}
-      OPENMFA_ADMIN_PASSWORD: ${OPENMFA_ADMIN_PASSWORD:?set in .env}
+      OPENMFA_ADMIN_PASSWORD: ${OPENMFA_ADMIN_PASSWORD:-}
       OPENMFA_PUBLIC_URL: ${OPENMFA_PUBLIC_URL:-http://localhost:8080}
       OPENMFA_ISSUER: ${OPENMFA_ISSUER:-OpenMFA}
       # Only these addresses may set X-Forwarded-For (the Caddy container / your load balancer)
