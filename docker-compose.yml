@@ -7,7 +7,9 @@ services:
       POSTGRES_DB: openmfa
       POSTGRES_USER: openmfa
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
-    volumes: [dbdata:/var/lib/postgresql/data]
+    # PostgreSQL 18 and newer keep each major version in its own folder here. With data from version 16 or 17 the container refuses to
+    # start instead of beginning with an empty database: see "Upgrading PostgreSQL" in docs/OPERATIONS.md.
+    volumes: [dbdata:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U openmfa"]
       interval: 5s
