@@ -1,5 +1,12 @@
 # Operations
 
+## Before you go live
+**Admin → Go-live check** lists what is unsafe or unfinished: HTTPS, secret keys, backups, a second super admin, alerts, enrollment, directories, policies, FreeRADIUS and each device. The same list on the server, with exit code 1 while something has to be fixed:
+
+```bash
+docker compose exec openmfa python -m app.cli check
+```
+
 ## TLS
 Phones need HTTPS to pair the Authenticator and receive notifications. The compose file includes a Caddy proxy:
 
@@ -51,7 +58,12 @@ Import before starting OpenMFA: with an empty database it would offer to create 
 **Settings → SMS / voice → HTTP gateway** sends each message as a JSON POST to an address you choose: `{"type": "sms" | "voice", "to": "+1555…", "message": "…", "code": "123456"}`, with an optional bearer token. Any 2xx answer means accepted; redirects are not followed. Use https, because the request contains the code.
 
 ## Groups from the directory
-Give a group an **LDAP group DN** and direct members of that directory group join it at sign-in and at each sync, and leave it when they are removed there. With several matches, the group that was created first wins. Groups without a DN are assigned by hand and stay as they are, until the user matches a group with a DN. Nested groups and the primary group (usually Domain Users) are not looked at.
+Give a group an **LDAP group DN** and members of that directory group join it at sign-in and at each sync, and leave it when they are removed there. With several matches a direct membership wins over a nested one, then the group that was created first. Groups without a DN are assigned by hand and stay as they are, until the user matches a group with a DN. 
+
+**Include nested groups** on the directory also counts groups inside groups and Active Directory's primary group (usually Domain Users), for these groups and for **Only members of group DN**. It is on for directories you add now and off for the ones you had before Sprint 11, because it can let more people in. Try a username with **Test** first: it lists the nested groups. Good to know:
+- It costs one question to the directory per group at each sign-in. If one of them cannot be answered, the sign-in is refused, because a partial list could put the user under a weaker policy.
+- Groups in other domains of the forest are skipped.
+- OpenLDAP needs the `memberof` overlay, and it must also cover groups that are members of groups.
 
 ## Housekeeping
 Each API process runs a background task every minute: deletes expired RADIUS challenge state, old push requests, codes and enrollment links, and runs directory syncs that are due (**Directories → Automatic sync every N minutes**). On PostgreSQL only one process does the work per tick.
@@ -62,8 +74,15 @@ Each API process runs a background task every minute: deletes expired RADIUS cha
 
 ## Backups
 ```bash
-docker compose exec db pg_dump -U openmfa openmfa | gzip > openmfa-$(date +%F).sql.gz
+deploy/backup.sh /srv/backups                                # one file per run; for cron
+deploy/restore.sh --test /srv/backups/openmfa-….sql.gz       # restores into a scratch database; users notice nothing
+deploy/restore.sh /srv/backups/openmfa-….sql.gz              # replaces all current data
 ```
+
+- Daily with cron, keeping the newest 30: `15 2 * * * OPENMFA_BACKUP_KEEP=30 /opt/openmfa/deploy/backup.sh /srv/backups`
+- **Keep `OPENMFA_SECRET_KEY` with your backups, but not in the same place.** Both scripts check it: a backup without its key is useless.
+- `restore.sh` asks first, saves the current data to `backups/`, stops sign-ins, and restores in one step: if it fails, the data from before is still there. A backup from an older version is upgraded when OpenMFA starts.
+- With your own compose files, set `OPENMFA_COMPOSE`, for example `OPENMFA_COMPOSE="docker compose -p mfa -f a.yml"`.
 
 ## High availability
 * Run two or more `openmfa` containers behind a load balancer against one PostgreSQL (all state, including pushes and RADIUS challenge state, is in the database).
@@ -86,13 +105,12 @@ While there is no staff account, `/admin` (and `/helpdesk`) shows a page to crea
 
 ## Lost admin access
 ```bash
-docker compose exec openmfa python - <<'EOF'
-from app.db import SessionLocal; from app import models as m
-with SessionLocal() as db:
-    s = db.query(m.StaffUser).filter_by(username="admin").one()
-    s.mfa_enrolled = False; s.totp_secret_enc = ""; s.failed_attempts = 0; db.commit()
-EOF
+docker compose exec openmfa python -m app.cli admins              # who there is
+docker compose exec openmfa python -m app.cli reset-admin NAME    # new temporary password, new authenticator app, unlocked
 ```
+
+## A VPN device gets no answer
+FreeRADIUS ignores devices it does not know. Their addresses appear under **Admin → RADIUS clients → Unknown devices** within 30 seconds, with a button to add them. Anybody can send packets from a made-up address, so check it on the device. If the device is not listed either, its packets do not arrive: look at firewalls and the port. A wrong shared secret looks different: the device is not listed here, and either `docker compose logs freeradius` complains about the Message-Authenticator or every password counts as wrong. Entries disappear after 7 days.
 
 ## Staff passkeys
 

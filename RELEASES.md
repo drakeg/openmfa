@@ -1,5 +1,15 @@
 # Releases
 
+## Unreleased — Sprint 11
+- **Nested groups**: a directory can also count groups inside groups and Active Directory's primary group, for the required group and for groups with an LDAP group DN. On for new directories. **Off for the ones you have**: turn it on under Directories after a look at who is in those groups
+- **Go-live check** in the admin console, and as `python -m app.cli check`: what is unsafe or unfinished
+- **Unknown devices** under RADIUS clients: a VPN that gets no answer because it is not registered shows up with its address, ready to add. Update the FreeRADIUS container too (`docker compose up -d --build`)
+- `deploy/backup.sh` and `deploy/restore.sh`, with a restore test that does not touch your data
+- `python -m app.cli reset-admin NAME` for a lost administrator phone or password
+- The LDAP proxy's limit on failed sign-ins per address now holds when you run several proxies
+- **Required group** no longer depends on spaces around the commas of the DN
+- Database migration 0012 (applied at startup)
+
 ## Unreleased — Sprint 10
 - Fixed: a new Docker Compose installation could not start its database (PostgreSQL 19). **If your data was created with version 16, move it once: see "Upgrading PostgreSQL" in docs/OPERATIONS.md**
 - Fixed: RADIUS sign-ins failed on ARM servers when the VPN sent a Message-Authenticator

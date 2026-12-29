@@ -27,6 +27,7 @@ Demo users, all with the password `Lab-Pass-2026!`:
 | `alice` | Member of the directory group VPN Admins: the VPN gets `Class` and `Filter-Id` for her |
 | `bob` | A regular user |
 | `carol` | Disabled in the directory: must be refused everywhere |
+| `chk-nested` | In VPN Admins only through two other groups, to try nested groups |
 | `dave` | Give him no sign-in method: the VPN must refuse him |
 
 **The lab is not for real use.** The passwords are published here. It listens on this computer only, unless you start it with `--lan`.
@@ -49,7 +50,7 @@ About 15 minutes. Tick them off:
 
 ## What `check` covers
 
-Directory sign-in, sync and group mapping; RADIUS with a challenge, with password and code together, attributes, accounting, code reuse, users who are disabled or have no method; push approve and deny; a text message from sending to sign-in; the LDAP proxy with and without TLS and code; OIDC and SAML including forged and repeated answers; lockout and its alert; the audit log; and that the VPN refuses everybody while OpenMFA is down (it stops OpenMFA for a few seconds).
+Directory sign-in, sync and group mapping, also through nested groups and the primary group; RADIUS with a challenge, with password and code together, attributes, accounting, code reuse, users who are disabled or have no method; push approve and deny; a text message from sending to sign-in; the LDAP proxy with and without TLS and code; OIDC and SAML including forged and repeated answers; lockout and its alert; the audit log; an unknown device showing up in the admin console; a backup that can be restored; and that the VPN refuses everybody while OpenMFA is down (it stops OpenMFA for a few seconds).
 
 It uses its own users (`chk-…`) and resets them each time, so your own test accounts stay as they are. Wait 10 minutes if you run it many times in a row: the LDAP proxy stops answering an address after 20 failed sign-ins, and each run makes one or two on purpose.
 
@@ -73,7 +74,7 @@ Do not put the lab on a public address: anybody could sign in with the demo pass
 2. On the device, set the RADIUS server to this computer, port **11812** (accounting 11813), protocol **PAP**, timeout **60 seconds**
 3. Sign in as `alice`, and look at the audit log if it is refused
 
-If the device gets no answer at all, look at `./deploy/lab/lab.sh logs freeradius`: a line `Ignoring request … from unknown client` shows the address FreeRADIUS saw. **Docker Desktop (Mac, Windows) replaces the device's address with another one**, so the client you registered does not match. Use a Linux machine for this test. For a quick try on a Mac you can register the address from the log, but it can change.
+If the device gets no answer at all, look at **Unknown devices** at the top of that page: it shows the address FreeRADIUS saw, with a button to add it. **Docker Desktop (Mac, Windows) replaces the device's address with another one**, so the client you registered does not match. Use a Linux machine for this test. For a quick try on a Mac you can add that address, but it can change.
 
 ## Your own Active Directory
 
@@ -85,6 +86,7 @@ Add it in `/admin` → **Directories** next to the lab's, with a read-only servi
 |---|---|
 | `lab.sh up` | Build and start. Run it again after changing the code or `deploy/lab/.env` |
 | `lab.sh check` | Automatic check |
+| `lab.sh backup`, `lab.sh restore FILE` | The backup and restore commands of a real installation, on the lab |
 | `lab.sh status`, `lab.sh logs [name]` | Containers and logs |
 | `lab.sh down` | Stop, keep the data |
 | `lab.sh reset` | Stop and delete the data, for a new first run |
@@ -93,4 +95,4 @@ Ports and addresses are in `deploy/lab/.env`, which `up` creates with random sec
 
 ## Before you go live
 
-The lab shows that OpenMFA works. For your own installation also check: HTTPS with a trusted certificate, a backup you have restored once, a second super admin, a sign-in through the real VPN by a pilot group, and what the VPN does when OpenMFA is stopped (it must refuse).
+The lab shows that OpenMFA works. For your own installation open **Admin → Go-live check** and work through it. (In the lab it finds fault with HTTPS, on purpose.) Then try what it cannot see: a sign-in through the real VPN by a pilot group, and what the VPN does when OpenMFA is stopped (it must refuse).
