@@ -261,7 +261,13 @@ def test_a_new_server_is_not_ready(client, fresh):
     assert not r["ready"] and sum(r["counts"].values()) == len(r["checks"])
     got = status(fresh)
     assert {k: got[k] for k in ("https", "backup", "superadmins", "alerts", "clients", "freeradius", "texts")} == {
-        "https": "fail", "backup": "fail", "superadmins": "warn", "alerts": "warn", "clients": "warn", "freeradius": "warn", "texts": "warn"}
+        "https": "fail", "backup": "fail", "superadmins": "fail", "alerts": "warn", "clients": "warn", "freeradius": "warn", "texts": "warn"}
+
+
+def test_one_super_admin_is_not_enough(client, fresh):
+    fresh.add(m.StaffUser(username="only", password_hash="x", role="superadmin", mfa_enrolled=True))
+    fresh.flush()
+    assert status(fresh)["superadmins"] == "warn"
 
 
 def test_a_finished_server_is_ready(client, fresh, monkeypatch):

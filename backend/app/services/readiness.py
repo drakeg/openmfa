@@ -158,9 +158,12 @@ def report(db: Session) -> dict:
 
     # --- people
     supers = db.scalars(select(m.StaffUser).where(m.StaffUser.role == "superadmin", m.StaffUser.active.is_(True), m.StaffUser.mfa_enrolled.is_(True))).all()
-    add("People", "superadmins", "Second super admin", "ok" if len(supers) > 1 else "warn",
-        f"{len(supers)} super admins can sign in." if len(supers) > 1 else "Only one super admin can sign in. If they lose their phone, somebody needs access to the server.",
-        "/admin/staff")
+    if not supers:
+        add("People", "superadmins", "Super admins", "fail", "No super admin has finished setting up. Open /admin and sign in.", "/admin/staff")
+    elif len(supers) == 1:
+        add("People", "superadmins", "Super admins", "warn", "Only one can sign in. If they lose their phone, somebody needs access to the server.", "/admin/staff")
+    else:
+        add("People", "superadmins", "Super admins", "ok", f"{len(supers)} can sign in.", "/admin/staff")
     alerts = settings_store.get(db, "alerts")
     mail_works = settings_store.get(db, "email")["provider"] != "console"
     if alerts["webhook_url"] or (alerts["emails"] and mail_works):

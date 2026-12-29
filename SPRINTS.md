@@ -182,7 +182,7 @@ Fixed on the way
 - ✅ A failed directory sync closes its connections
 - ✅ Required group ignores spaces around the commas of the DN
 
-Verified: VERIFIED_LINE
+Verified: `ruff check` clean, `pytest -q` 611 passed on PostgreSQL with real OpenLDAP, 100 Playwright browser tests passed, `lab.sh check` 19 of 19 on an Apple silicon Mac. There, a full restore, and one that fails half way, were tried by hand too.
 
 Limitations
 - Not tested against Microsoft's Active Directory (backlog 19); groups in other domains of a forest are skipped
