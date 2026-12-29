@@ -7,6 +7,7 @@ Follow the Mad Mallard Development Standards (github.com/drakeg/madmallard-repos
 - `frontend/` React + Vite + TypeScript, one app: `/` portal, `/helpdesk`, `/admin`, `/authenticator`
 - `backend/app/ldap_proxy/` LDAP proxy validation server (own process)
 - `frontend/e2e/` Playwright browser tests; `backend/scripts/e2e_server.py` throwaway server for them
+- `backend/app/cli.py` server commands; `deploy/backup.sh`, `deploy/restore.sh` (must work with bash 3.2, which macOS has)
 - `deploy/lab/` test lab (`lab.sh`), see `docs/TEST_LAB.md`
 - `deploy/freeradius/` FreeRADIUS image and config; `deploy/test/e2e_radius.sh` real RADIUS test
 

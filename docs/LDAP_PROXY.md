@@ -113,7 +113,7 @@ Many apps first bind as a read-only account to look up the user, then bind as th
 - Wrong passwords and wrong codes count toward the user's lockout, exactly as in the portal and RADIUS. After the policy's threshold the account is locked (audited as `user_locked`). A locked user cannot sign in, and the proxy does not contact the directory for them.
 - A connection that fails 5 binds is closed. Binds refused because TLS is required count here too.
 - An address with 20 failed LDAP binds in 10 minutes is refused with `unwillingToPerform` before any directory call. Directory outages and binds refused because TLS is required do not count. An app server is one address for all of its users, so raise `OPENMFA_LDAP_MAX_FAILURES_PER_IP` for a busy app; per-user lockout still applies.
-- Parallel sign-ins cannot get around these limits. When the attempts being checked at that moment could reach a limit, the next one waits up to 5 seconds and is then answered `busy`. Waiting for a push approval does not count. This is tracked inside one proxy process: with several proxies on the same database, each can let through its own parallel attempts before the shared count catches up.
+- Parallel sign-ins cannot get around these limits. When the attempts being checked at that moment could reach a limit, the next one waits up to 5 seconds and is then answered `busy`. Waiting for a push approval does not count. The limits are shared by all proxies that use the same database.
 - A user who is locked or disabled while a push is waiting is refused, even if the push is approved.
 - Per-address and total connection limits answer with a notice of disconnection.
 

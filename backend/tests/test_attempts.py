@@ -572,16 +572,19 @@ def test_staff_disabled_during_the_check_is_refused(client, staff, monkeypatch):
 
 # ---------------- migration ----------------
 
+HEAD = "0012"
+
+
 def test_migration_0011(tmp_path):
     db = tmp_path / "scratch.db"
     _alembic(db, "upgrade", "0010")
     assert "auth_attempts" not in _tables(db)
     _alembic(db, "upgrade", "head")
-    assert "auth_attempts" in _tables(db) and _version(db) == "0011"
+    assert "auth_attempts" in _tables(db) and _version(db) == HEAD
     _alembic(db, "downgrade", "0010")
     assert "auth_attempts" not in _tables(db) and _version(db) == "0010"
     _alembic(db, "upgrade", "head")
-    assert _version(db) == "0011"
+    assert _version(db) == HEAD
 
 
 def test_models_match_the_migrations(client):
@@ -589,5 +592,5 @@ def test_models_match_the_migrations(client):
     from alembic.migration import MigrationContext
 
     with engine.connect() as c:
-        diff = [d for d in compare_metadata(MigrationContext.configure(c), m.Base.metadata) if "auth_attempts" in repr(d)]
+        diff = [d for d in compare_metadata(MigrationContext.configure(c), m.Base.metadata) if any(x in repr(d) for x in ("auth_attempts", "unknown_radius", "nested_groups"))]
     assert diff == []

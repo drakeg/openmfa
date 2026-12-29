@@ -84,6 +84,7 @@ class Directory(Base):
     phone_attr: Mapped[str] = mapped_column(String(50), default="mobile")
     display_attr: Mapped[str] = mapped_column(String(50), default="displayName")
     required_group_dn: Mapped[str] = mapped_column(String(500), default="")
+    nested_groups: Mapped[bool] = mapped_column(Boolean, default=False)  # also count groups inside groups and the AD primary group
     auto_provision: Mapped[bool] = mapped_column(Boolean, default=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=10)
@@ -214,6 +215,15 @@ class RadiusClient(Base):
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class UnknownRadiusClient(Base):
+    """An address FreeRADIUS ignored because no RADIUS client is registered for it."""
+
+    __tablename__ = "unknown_radius_clients"
+    address: Mapped[str] = mapped_column(String(45), primary_key=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class LdapApp(Base):

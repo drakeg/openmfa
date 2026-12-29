@@ -36,6 +36,7 @@ def cleanup(db) -> dict:
             or_(m.OidcSession.expires_at < now - timedelta(days=1), m.OidcSession.ended_at < now - timedelta(days=1)))).rowcount,
         "oidc_logout_deliveries": db.execute(delete(m.OidcLogoutDelivery).where(
             m.OidcLogoutDelivery.status.in_(("delivered", "failed")), m.OidcLogoutDelivery.finished_at < now - timedelta(days=7))).rowcount,
+        "unknown_radius_clients": db.execute(delete(m.UnknownRadiusClient).where(m.UnknownRadiusClient.last_seen_at < now - timedelta(days=7))).rowcount,
         "saml_logout_flows": db.execute(delete(m.SamlLogoutFlow).where(m.SamlLogoutFlow.expires_at < now - timedelta(days=1))).rowcount,
     }
     return res

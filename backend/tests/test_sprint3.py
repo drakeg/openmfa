@@ -111,7 +111,7 @@ def test_upstream_radius_first_factor(client, monkeypatch):
 
     def fake(d, u, p):
         calls.append((d.name, u))
-        return {"dn": "", "username": u, "email": "", "phone": "", "display_name": "", "groups": [], "disabled": False} if p == "npsPass1" else None
+        return {"dn": "", "username": u, "email": "", "phone": "", "display_name": "", "groups": [], "nested_groups": [], "disabled": False} if p == "npsPass1" else None
 
     from app.services import upstream_radius
 

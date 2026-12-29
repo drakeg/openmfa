@@ -17,6 +17,8 @@
 | `backend/app/routers/radius.py` | The RADIUS decision engine called by rlm_rest. Returns `control:Response-Packet-Type` = Access-Accept / Access-Challenge / Access-Reject plus reply attributes. |
 | `backend/app/services/otp.py` | TOTP/HOTP verification with replay protection and look-ahead, hardware resync, backup codes, out-of-band codes, temporary codes. |
 | `backend/app/services/authflow.py` | Policy resolution (user → group → RADIUS client → default), first factor (local / directory with auto-provisioning), lockout, push lifecycle, device signature checks. |
+| `backend/app/services/readiness.py` | Go-live check, and devices FreeRADIUS ignored. |
+| `backend/app/cli.py` | Commands for whoever runs the server. |
 | `backend/app/services/attempts.py` | Attempt slots: rows in `auth_attempts` that limit parallel guesses per account and address, across all processes. Take a slot, read the recorded failures, check, commit the result, release. |
 | `backend/app/services/directory.py` | LDAP/AD bind-as-user, lookup, paged sync. |
 | `backend/app/ldap_proxy/` | The LDAP proxy validation server (`python -m app.ldap_proxy`): `ber.py` and `protocol.py` (wire format), `upstream.py` (client to the real directory), `service.py` (authentication and audit, synchronous, database only), `server.py` (asyncio connections). See [LDAP_PROXY.md](LDAP_PROXY.md). |

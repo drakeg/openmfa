@@ -191,6 +191,9 @@ def main() -> int:
             expect(users["carol"].status, "disabled", "carol")
             expect(users["chk-group"].group.name if users["chk-group"].group else None, "VPN admins", "mapped group of chk-group")
             expect(users["chk-radius"].group, None, "group of chk-radius")
+            expect(users["chk-nested"].group.name if users["chk-nested"].group else None, "VPN admins", "group of chk-nested, through two other groups")
+            info = directory.lookup(d, "chk-radius", nested=True)
+            assert any(g.lower().startswith("cn=domain users,") for g in info["nested_groups"]), f"no primary group: {info['nested_groups']}"
 
     @check("VPN: wrong password is refused")
     def _():
@@ -212,6 +215,12 @@ def main() -> int:
     @check("VPN: password and code in one field, and the group's attributes are returned")
     def _():
         r = lablib.radius("chk-group", PW + Totp("chk-group").code())
+        assert r.accepted, f"{r.result} {r.message}"
+        expect(r.attributes, {"Class": "vpn-admins", "Filter-Id": "full-access"})
+
+    @check("VPN: a member through nested groups gets the group's attributes")
+    def _():
+        r = lablib.radius("chk-nested", PW + Totp("chk-nested").code())
         assert r.accepted, f"{r.result} {r.message}"
         expect(r.attributes, {"Class": "vpn-admins", "Filter-Id": "full-access"})
 

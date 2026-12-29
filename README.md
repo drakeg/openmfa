@@ -5,9 +5,9 @@
 [![Last commit](https://img.shields.io/github/last-commit/drakeg/openmfa)](https://github.com/drakeg/openmfa/commits)
 [![Open issues](https://img.shields.io/github/issues/drakeg/openmfa)](https://github.com/drakeg/openmfa/issues)
 [![License](https://img.shields.io/github/license/drakeg/openmfa)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](backend/requirements.txt)
+[![Python](https://img.shields.io/badge/python-3.15-3776AB?logo=python&logoColor=white)](backend/requirements.txt)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](frontend/package.json)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](frontend/package.json)
 [![FreeRADIUS](https://img.shields.io/badge/FreeRADIUS-3.2-1f4fd1)](deploy/freeradius)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
@@ -21,9 +21,9 @@
 | **Sign-in methods** | Passkeys and security keys (WebAuthn: Face ID, Touch ID, Windows Hello, YubiKey) for the portal; push with phone notifications (installable OpenMFA Authenticator, Web Push, ECDSA-signed approvals, number matching), authenticator apps (TOTP), OATH hardware tokens (HOTP/TOTP, PSKC or CSV seed import, resync), SMS, voice call, backup codes, help-desk temporary codes |
 | **Self-service portal** | Sign in with password + MFA (optionally remember the device for N days), enroll/test/rename/remove methods, backup codes, activity history, "report lost phone", enrollment invite links |
 | **Help desk console** | Find users, verify caller identity (push / code), unlock, issue temporary codes, assign & resync tokens, disable/remove credentials, send enrollment links, notes, per-user activity |
-| **Admin console** | Dashboard, users (CSV import, credential report), groups, policies, RADIUS clients, LDAP apps (LDAP proxy), AD/LDAP directories (test, scheduled sync, auto-provision), existing RADIUS/NPS servers as a password source, hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
+| **Admin console** | Dashboard, go-live check, unknown VPN devices with one-click add, users (CSV import, credential report), groups, policies, RADIUS clients, LDAP apps (LDAP proxy), AD/LDAP directories (nested groups, test, scheduled sync, auto-provision), existing RADIUS/NPS servers as a password source, hardware token inventory, staff accounts & roles, API keys, branding, SMS/voice/email providers, email & Slack/Teams alerts, syslog/SIEM forwarding, searchable audit log with CSV export |
 | **Security** | Seeds and secrets encrypted at rest, replay protection, number matching, per-user lockout and per-IP rate limiting, optional invite-only enrollment, mandatory TOTP for staff, role-based access (super admin, admin, help desk, auditor), complete audit trail |
-| **Operations** | Docker Compose with optional HTTPS (Caddy, automatic Let's Encrypt), database migrations applied at startup, automatic cleanup of expired data |
+| **Operations** | Docker Compose with optional HTTPS (Caddy, automatic Let's Encrypt), database migrations applied at startup, backup and tested restore, automatic cleanup of expired data |
 
 ## Roadmap highlights
 
@@ -36,7 +36,6 @@
 | Single sign-on for web apps (OpenID Connect) | ✅ |
 | Single sign-on for web apps (SAML 2.0) | ✅ |
 | LDAP proxy: MFA for apps that sign in with an LDAP bind | ✅ |
-| SAML 2.0 identity provider | 🔜 |
 | Passkeys / security keys (WebAuthn) in the portal | ✅ |
 | Password check against an existing RADIUS / NPS server | ✅ |
 | Windows / macOS logon integration | 🔜 |

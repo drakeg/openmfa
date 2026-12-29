@@ -14,3 +14,4 @@ frontend/playwright-report/
 frontend/test-results/
 deploy/ldap-proxy/tls/
 deploy/lab/.env
+backups/
