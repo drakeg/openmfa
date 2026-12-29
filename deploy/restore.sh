@@ -50,13 +50,18 @@ saved=$(OPENMFA_BACKUP_KEEP=0 deploy/backup.sh 2>/dev/null | grep '\.sql\.gz$') 
 echo "Current data saved to $saved"
 
 # Only what is running now is stopped, and started again afterwards
+restart() { # also after Ctrl-C: an unfinished restore is undone by the database, and sign-ins must come back
+  # shellcheck disable=SC2086
+  dc up -d --wait openmfa $running >/dev/null 2>&1
+}
 running=$(dc ps --services --status running | grep -E '^(openmfa|ldap-proxy)$' || true)
+trap 'echo "Interrupted. Starting OpenMFA again with the data from before."; restart; exit 130' INT TERM
 # shellcheck disable=SC2086
 [ -z "$running" ] || dc stop $running >/dev/null 2>&1
 # One transaction: if anything fails, the current data stays
 if { echo 'set client_min_messages = warning; drop schema public cascade; create schema public;'; gzip -dc "$file"; } | psql_ -1 openmfa >/dev/null; then rc=0; else rc=1; fi
-# shellcheck disable=SC2086
-dc up -d --wait openmfa $running >/dev/null 2>&1 || { echo "OpenMFA did not start. Look at: docker compose logs openmfa"; exit 1; }
+trap - INT TERM
+restart || { echo "OpenMFA did not start. Look at: docker compose logs openmfa"; exit 1; }
 [ "$rc" = 0 ] || { echo "The restore failed and was undone. The data from before is still in place."; exit 1; }
 dc exec -T openmfa python -m app.cli verify-key || { echo "Put the old OPENMFA_SECRET_KEY into .env and run: docker compose up -d"; exit 1; }
 echo "Restored $(basename "$file")."

@@ -73,6 +73,8 @@ def record_unknown(db: Session, addresses: list[str]) -> int:
         except ValueError:
             continue
         ip = getattr(ip, "ipv4_mapped", None) or ip
+        if getattr(ip, "scope_id", None):  # fe80::1%eth0: means nothing on another machine
+            continue
         if any(ip in net for net in networks):  # registered since the packet was ignored
             continue
         row = db.get(m.UnknownRadiusClient, str(ip))

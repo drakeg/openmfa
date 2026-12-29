@@ -144,6 +144,11 @@ def test_a_partial_answer_refuses_instead_of_dropping_groups(client, nested, cod
     assert directory.last_unavailable()  # not counted as a wrong password over LDAP
     r = sync(nested)
     assert not r["ok"] and "error" in r["message"]
+    for _ in range(50):
+        if not nested.fake._writers:
+            break
+        time.sleep(0.05)
+    assert not nested.fake._writers  # a failed sync closes its connections too
     with SessionLocal() as db:
         assert db.scalar(select(m.User.group_id).where(m.User.username == nested.uid)) == gid
 
@@ -198,7 +203,7 @@ def unknown(client, staff_token) -> list[str]:
 
 
 def test_unknown_devices_are_listed_until_registered(client, staff_token, no_unknown):
-    assert report(client, "203.0.113.9", "203.0.113.9", "::ffff:203.0.113.10", "2001:db8::5", "x; drop", "") == 3
+    assert report(client, "203.0.113.9", "203.0.113.9", "::ffff:203.0.113.10", "2001:db8::5", "x; drop", "", "fe80::1%" + "e" * 60) == 3
     report(client, "203.0.113.9")
     assert set(unknown(client, staff_token)) == {"203.0.113.9", "203.0.113.10", "2001:db8::5"}
     with SessionLocal() as db:

@@ -163,3 +163,28 @@ Limitations
 - The lab's directory is Samba, not Microsoft's Active Directory (backlog 19)
 - Docker Desktop hides the address of a real VPN device; test one with the lab on Linux
 - Passkeys and push on a real phone are manual tests
+
+## Sprint 11 — Pilot readiness (2026-12-28)
+
+Goal: everything for the first live pilot (backlog 21) that does not need the VPN device itself.
+
+Delivered
+- ✅ Nested directory groups and the Active Directory primary group (backlog 19), per directory, for the required group and for mapped groups. A partial answer from the directory refuses the sign-in instead of moving the user to another policy
+- ✅ The LDAP proxy's per-address limit is shared by all proxies on one database (backlog 20)
+- ✅ Go-live check: admin page and `python -m app.cli check`
+- ✅ Unknown RADIUS devices: reported by the FreeRADIUS container, listed with one-click add
+- ✅ `deploy/backup.sh` and `deploy/restore.sh` with a restore test in a scratch database; both check the secret key
+- ✅ `python -m app.cli reset-admin`, `admins`, `verify-key`
+- ✅ `lab.sh check`: 19 checks (nested groups, unknown device, backup). CI also restores a backup over the running lab, and runs ShellCheck
+
+Fixed on the way
+- ✅ Group lookups no longer follow directory referrals to other servers, which could hang a sign-in
+- ✅ A failed directory sync closes its connections
+- ✅ Required group ignores spaces around the commas of the DN
+
+Verified: VERIFIED_LINE
+
+Limitations
+- Not tested against Microsoft's Active Directory (backlog 19); groups in other domains of a forest are skipped
+- Guesses over RADIUS are limited per account only (backlog 22)
+- Directories that existed before this sprint keep nested groups off until somebody turns it on

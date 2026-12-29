@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OpenMFA test lab. See docs/TEST_LAB.md.
 set -euo pipefail
+START=$PWD
 cd "$(dirname "$0")/../.."
 ENV=deploy/lab/.env
 
@@ -104,6 +105,8 @@ case "${1:-}" in
     rc=0
     dc exec -T openmfa python /lab/check.py "$@" || rc=1
     # A device nobody registered: FreeRADIUS ignores it, and the admin console shows its address. The answer never comes, so radclient fails.
+    forget() { dc exec -T db psql -q -U openmfa -c "delete from unknown_radius_clients where address = '127.0.0.9'" openmfa >/dev/null 2>&1 || true; }
+    forget
     # shellcheck disable=SC2016
     dc exec -T freeradius sh -c 'echo "User-Name=x,User-Password=x,Packet-Src-IP-Address=127.0.0.9" | radclient -r 1 -t 1 127.0.0.1 auth x' >/dev/null 2>&1 || true
     ok=1 out=
@@ -113,6 +116,7 @@ case "${1:-}" in
       sleep 1
     done
     result $ok "Unknown device: its address is reported to the admin console" "$out"
+    forget
     tmp=$(mktemp -d)
     ok=0
     out=$(deploy/backup.sh "$tmp" 2>&1 && deploy/restore.sh --test "$tmp"/openmfa-*.sql.gz 2>&1) || ok=1
@@ -126,8 +130,8 @@ case "${1:-}" in
     ok=1; ! grep -q "Received Access-Reject" <<<"$out" || ok=0
     result $ok "Outage: with OpenMFA stopped, the VPN refuses sign-ins" "$out"
     exit $rc ;;
-  backup) need_env; shift; deploy/backup.sh "${@:-backups/lab}" ;;
-  restore) need_env; shift; deploy/restore.sh "$@" ;;
+  backup) need_env; shift; ROOT=$PWD; cd "$START"; "$ROOT/deploy/backup.sh" "${@:-$ROOT/backups/lab}" ;;
+  restore) need_env; shift; ROOT=$PWD; cd "$START"; "$ROOT/deploy/restore.sh" "$@" ;;
   status) need_env; dc ps ;;
   logs) need_env; shift; dc logs -f --tail 100 "$@" ;;
   down) need_env; dc down ;;

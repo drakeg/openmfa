@@ -311,11 +311,15 @@ def sync(db: Session, d: m.Directory) -> dict:
     created = updated = 0
     if d.kind == "radius":
         return {"ok": False, "created": 0, "updated": 0, "message": "RADIUS servers can't list users; they're created at first sign-in."}
+    open_conns: list[Connection] = []
     try:
         mapped = mapped_groups(db, d)
         conn = _bind(d)
+        open_conns.append(conn)
         # Group lookups need their own connection: this one is in the middle of a paged search
         groups_conn = _bind(d) if d.nested_groups else None
+        if groups_conn is not None:
+            open_conns.append(groups_conn)
         cache = GroupCache()
         entries = conn.extend.standard.paged_search(
             d.base_dn, d.sync_filter, SUBTREE, attributes=USER_ATTRIBUTES, paged_size=500, generator=True
@@ -359,13 +363,16 @@ def sync(db: Session, d: m.Directory) -> dict:
             u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
             if u.status == "disabled" and not was_disabled and u.id is not None:
                 backchannel.end_sessions(db, user_id=u.id, reason="user_disabled")
-        conn.unbind()
-        if groups_conn is not None:
-            groups_conn.unbind()
         result = f"created {created}, updated {updated}"
         ok = True
     except (LDAPException, DirectoryError) as e:
         result, ok = f"error: {e}", False
+    finally:
+        for c in open_conns:
+            try:
+                c.unbind()
+            except LDAPException:  # already closed by the directory
+                log.debug("directory %s: connection was already closed", d.name)
     d.last_sync_at = m.utcnow()
     d.last_sync_result = result
     return {"ok": ok, "created": created, "updated": updated, "message": result}
