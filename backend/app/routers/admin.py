@@ -17,7 +17,7 @@ from ..deps import client_ip, staff_user
 from ..ldap_proxy import service as ldap_service
 from ..ldap_proxy.protocol import normalize_bind_name, normalize_dn
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, backchannel, directory, emergency, providers, pskc, settings_store, syslog
+from ..services import audit, backchannel, directory, emergency, providers, pskc, readiness, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
 from .helpdesk import send_invite, user_summary
@@ -437,8 +437,28 @@ def ldap_proxy_status(db: Session = Depends(get_db), s=Depends(reader)):
 
 
 crud("directories", m.Directory, ["name", "kind", "url", "start_tls", "verify_tls", "bind_dn", "base_dn", "user_filter", "sync_filter",
-                                  "username_attr", "email_attr", "phone_attr", "display_attr", "required_group_dn", "auto_provision",
+                                  "username_attr", "email_attr", "phone_attr", "display_attr", "required_group_dn", "nested_groups", "auto_provision",
                                   "enabled", "priority", "sync_interval_minutes", "last_sync_at", "last_sync_result"], {"bind_password": "bind_password_enc"})
+
+
+@router.get("/readiness")
+def go_live_check(db: Session = Depends(get_db), s=Depends(reader)):
+    """What still has to be done before real users depend on this installation."""
+    return readiness.report(db)
+
+
+@router.get("/radius-clients/unknown")
+def unknown_radius_clients(db: Session = Depends(get_db), s=Depends(reader)):
+    return [{"address": x.address, "first_seen_at": x.first_seen_at, "last_seen_at": x.last_seen_at} for x in readiness.unknown(db)]
+
+
+@router.delete("/radius-clients/unknown/{address}")
+def dismiss_unknown_radius_client(address: str, request: Request, db: Session = Depends(get_db), s=Depends(admin)):
+    row = db.get(m.UnknownRadiusClient, address) or _404()
+    db.delete(row)
+    _log(db, s, request, "radius_unknown_client_dismissed", address)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/radius-clients/{oid}/reveal-secret")

@@ -11,6 +11,8 @@ Usage: deploy/lab/lab.sh <command>
   up --lan       the same, and let other devices on your network reach it (remembered)
   up --local     the same, reachable from this computer only (the default)
   check          run real sign-ins against every part and print PASS or FAIL
+  backup [dir]   run deploy/backup.sh on the lab
+  restore ...    run deploy/restore.sh on the lab
   status         show the containers
   logs [name]    follow the logs (openmfa, freeradius, ad, ldap-proxy, lab-apps, mailpit)
   down           stop the lab, keep its data
@@ -51,6 +53,11 @@ TXT
   )
 }
 dc() { docker compose -p openmfa-lab --env-file "$ENV" --profile ldap -f docker-compose.yml -f deploy/lab/compose.yml "$@"; }
+# backup.sh and restore.sh are the ones a real installation uses; this points them at the lab
+export OPENMFA_COMPOSE="docker compose -p openmfa-lab --env-file $ENV --profile ldap -f docker-compose.yml -f deploy/lab/compose.yml"
+result() { # exit code, title, output to show when it failed
+  if [ "$1" = 0 ]; then echo "PASS  $2"; else echo "FAIL  $2"; tail -5 <<<"$3"; rc=1; fi
+}
 need_env() { [ -f "$ENV" ] || { echo "The lab is not set up yet. Run: deploy/lab/lab.sh up"; exit 1; }; }
 set_val() { sed -i.bak "s|^$1=.*|$1=$2|" "$ENV" && rm -f "$ENV.bak"; }
 set_urls() { # host name or address that browsers use
@@ -96,14 +103,31 @@ case "${1:-}" in
     need_env; shift
     rc=0
     dc exec -T openmfa python /lab/check.py "$@" || rc=1
+    # A device nobody registered: FreeRADIUS ignores it, and the admin console shows its address. The answer never comes, so radclient fails.
+    # shellcheck disable=SC2016
+    dc exec -T freeradius sh -c 'echo "User-Name=x,User-Password=x,Packet-Src-IP-Address=127.0.0.9" | radclient -r 1 -t 1 127.0.0.1 auth x' >/dev/null 2>&1 || true
+    ok=1 out=
+    for _ in $(seq 15); do
+      out=$(dc exec -T db psql -U openmfa -At -c "select address from unknown_radius_clients" openmfa 2>&1 || true)
+      grep -qx "127.0.0.9" <<<"$out" && { ok=0; break; }
+      sleep 1
+    done
+    result $ok "Unknown device: its address is reported to the admin console" "$out"
+    tmp=$(mktemp -d)
+    ok=0
+    out=$(deploy/backup.sh "$tmp" 2>&1 && deploy/restore.sh --test "$tmp"/openmfa-*.sql.gz 2>&1) || ok=1
+    rm -rf "$tmp"
+    result $ok "Backup: a backup is made and can be restored" "$out"
     # With OpenMFA down, FreeRADIUS must refuse everybody
     dc stop -t 5 openmfa >/dev/null 2>&1
     # shellcheck disable=SC2016
     out=$(dc exec -T freeradius sh -c 'echo "User-Name=bob,User-Password=Lab-Pass-2026!" | radclient -r 1 -t 20 -x 127.0.0.1 auth "$OPENMFA_LOCAL_RADIUS_SECRET"' 2>&1 || true)
     dc up -d --wait openmfa >/dev/null 2>&1
-    if grep -q "Received Access-Reject" <<<"$out"; then echo "PASS  Outage: with OpenMFA stopped, the VPN refuses sign-ins"
-    else echo "FAIL  Outage: expected Access-Reject"; echo "$out" | tail -5; rc=1; fi
+    ok=1; ! grep -q "Received Access-Reject" <<<"$out" || ok=0
+    result $ok "Outage: with OpenMFA stopped, the VPN refuses sign-ins" "$out"
     exit $rc ;;
+  backup) need_env; shift; deploy/backup.sh "${@:-backups/lab}" ;;
+  restore) need_env; shift; deploy/restore.sh "$@" ;;
   status) need_env; dc ps ;;
   logs) need_env; shift; dc logs -f --tail 100 "$@" ;;
   down) need_env; dc down ;;

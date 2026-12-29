@@ -13,7 +13,6 @@ from ..config import get_settings
 from ..deps import recent_ip_failures
 from ..services import attempts, audit, authflow, directory
 from ..services.otp import verify_any
-from .gate import AttemptGate, Slot
 from .protocol import ResultCode, normalize_bind_name, normalize_dn
 from .upstream import DirSnapshot
 
@@ -34,7 +33,6 @@ USER_BUSY = "too many sign-ins at once for this user"
 NOT_GUESSES = ("directory unreachable", "directory disabled", "no directory", TLS_REQUIRED, USER_BUSY)
 GATE_WAIT_SECONDS = 5.0  # how long an attempt waits for earlier ones when the next failures could reach a limit
 GATE_POLL_SECONDS = 0.2
-IP_GATE = AttemptGate()
 
 
 @dataclass(frozen=True)
@@ -127,6 +125,15 @@ def ip_limit() -> int:
     return get_settings().ldap_max_failures_per_ip
 
 
+def enter_ip(db: Session, ip: str) -> attempts.DetachedSlot | None:
+    """A slot for one attempt from this address, shared by every proxy that uses this database. None: over the limit. Raises
+    attempts.Full when earlier attempts could still reach the limit: the caller waits, without holding a worker."""
+    try:
+        return attempts.try_enter(db, attempts.ip_key(BIND_ACTION, ip), lambda: ip_failures(db, ip), ip_limit()).detach()
+    except attempts.LimitReached:
+        return None
+
+
 def ip_throttled(db: Session, ip: str) -> bool:
     return bool(ip) and ip_failures(db, ip) >= ip_limit()
 
@@ -216,7 +223,8 @@ def _otp_creds(user: m.User, policy: m.Policy, types: list[str]) -> list[m.Crede
     return authflow.active_creds(user, policy, types) if types else []  # active_creds treats [] as "every allowed type"
 
 
-def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, ip_slot: Slot | None = None) -> BindOutcome:
+def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str,
+                      ip_slot: attempts.DetachedSlot | None = None) -> BindOutcome:
     """First factor against the app's directory, then the second factor. Writes exactly one ldap_bind audit row.
 
     The attempt slots are held until the result is committed, or until the password is proven and only a push is outstanding."""
@@ -224,11 +232,13 @@ def authenticate_user(db: Session, app: AppSnapshot, bind_name: str, password: s
     try:
         return _authenticate(db, app, bind_name, password, peer_ip, slots)
     finally:
+        if db.in_transaction():  # the result is committed; what an error left behind must not block the releases
+            db.rollback()
         for s in slots:
             s.release()
 
 
-def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, slots: list[Slot | attempts.Slot]) -> BindOutcome:
+def _authenticate(db: Session, app: AppSnapshot, bind_name: str, password: str, peer_ip: str, slots: list[attempts.DetachedSlot | attempts.Slot]) -> BindOutcome:
     def done(ok: bool, detail: str, username: str, *, method: str = "", code: ResultCode = ResultCode.INVALID_CREDENTIALS,
              text: str = GENERIC_FAILURE) -> BindOutcome | None:
         audit.record(db, "auth", BIND_ACTION, result="success" if ok else "failure", actor=app.name, actor_type=ACTOR_TYPE, client=app.name,

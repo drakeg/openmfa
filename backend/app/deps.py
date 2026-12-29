@@ -70,7 +70,7 @@ def ip_attempt(db: Session, ip: str, action: str) -> attempts.Slot:
     if not ip:
         return attempts.Slot()
     try:
-        return attempts.enter(db, f"ip:{action}:{ip}"[:200], lambda: recent_ip_failures(db, ip, (action,)), RATE_MAX_FAILURES)
+        return attempts.enter(db, attempts.ip_key(action, ip), lambda: recent_ip_failures(db, ip, (action,)), RATE_MAX_FAILURES)
     except attempts.LimitReached as e:
         raise HTTPException(429, f"Too many failed attempts from your network. Try again in {RATE_WINDOW_MIN} minutes.") from e
     except attempts.Busy as e:

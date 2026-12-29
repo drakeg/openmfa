@@ -28,8 +28,28 @@ apply_if_changed() {
   return 0
 }
 
+# Devices FreeRADIUS ignores because no client is registered for them: collected from its log, reported to the admin console
+UNKNOWN=/tmp/unknown-clients
+watch_log() { # passes the log on and writes each new address to $UNKNOWN, at most 50 until the next report
+  mawk -W interactive -v F="$UNKNOWN" '
+    /Ignoring request to (auth|acct)/ && match($0, /from unknown client [0-9a-fA-F:.]+ port/) {
+      ip = substr($0, RSTART + 20, RLENGTH - 25)
+      if ((getline line < F) < 0) { n = 0; split("", seen) }
+      close(F)
+      if (!(ip in seen) && n < 50) { seen[ip] = 1; n++; print ip >> F; close(F) }
+    }
+    { print; fflush() }'
+}
+report_unknown() {
+  [ -s "$UNKNOWN" ] || return 0
+  mv "$UNKNOWN" "$UNKNOWN.send"
+  printf '{"addresses":[%s]}' "$(sed 's/.*/"&"/' "$UNKNOWN.send" | paste -sd, -)" |
+    curl -fsS --max-time 10 -o /dev/null -H "X-API-Key: $OPENMFA_RADIUS_API_KEY" -H "Content-Type: application/json" \
+      --data-binary @- "$OPENMFA_API_URL/api/radius/unknown-clients" || echo "[sync] could not report unknown devices"
+}
+
 # Log to the container's output, so "docker compose logs freeradius" shows refused and unknown clients
-start() { freeradius -f -l stdout $EXTRA & PID=$!; echo "[radius] started pid $PID"; }
+start() { freeradius -f -l stdout $EXTRA > >(watch_log) 2>&1 & PID=$!; echo "[radius] started pid $PID"; }
 
 echo "[sync] waiting for OpenMFA API at $OPENMFA_API_URL"
 for _ in $(seq 60); do fetch && break; sleep 2; done
@@ -39,5 +59,6 @@ trap 'kill $PID 2>/dev/null; exit 0' TERM INT
 while true; do
   sleep "$INTERVAL" & wait $!
   if ! kill -0 "$PID" 2>/dev/null; then echo "[radius] exited, restarting"; start; continue; fi
+  report_unknown
   if apply_if_changed; then kill "$PID"; wait "$PID" 2>/dev/null; start; fi
 done

@@ -2,11 +2,13 @@
 import logging
 import re
 import ssl
+import struct
 import threading
+from dataclasses import dataclass, field
 
 from ldap3 import ALL_ATTRIBUTES, BASE, NONE, SUBTREE, Connection, Server, Tls
 from ldap3.core.exceptions import LDAPCommunicationError, LDAPException
-from ldap3.utils.conv import escape_filter_chars
+from ldap3.utils.conv import escape_bytes, escape_filter_chars
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -65,6 +67,7 @@ def _attrs(d: m.Directory, entry) -> dict:
         v = a.get(name) or []
         return str(v[0]) if v else ""
 
+    raw = entry.entry_raw_attributes
     return {
         "dn": entry.entry_dn,
         "username": first(d.username_attr),
@@ -72,8 +75,99 @@ def _attrs(d: m.Directory, entry) -> dict:
         "phone": first(d.phone_attr),
         "display_name": first(d.display_attr),
         "groups": [str(g) for g in a.get("memberOf", [])],
+        "nested_groups": [],  # only filled in by lookup(nested=True), and when the directory has the option turned on
+        "primary_group_sid": _primary_group_sid(raw.get("objectSid"), raw.get("primaryGroupID")),
         "disabled": _ad_disabled(first("userAccountControl")),
     }
+
+
+def _raw_first(v) -> bytes:
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else b""
+    return v if isinstance(v, bytes) else str(v or "").encode()
+
+
+def _primary_group_sid(object_sid, primary_group_id) -> bytes:
+    """Active Directory leaves the primary group out of memberOf. Its SID is the user's own with the last part replaced."""
+    sid, rid = _raw_first(object_sid), _raw_first(primary_group_id)
+    if len(sid) < 12 or len(sid) != 8 + 4 * sid[1] or not rid.isdigit() or int(rid) >= 1 << 32:
+        return b""
+    return sid[:-4] + struct.pack("<I", int(rid))
+
+
+MAX_GROUPS = 2000  # groups one user can be in, counting inherited ones, before the directory's answer is not trusted
+_FOUND_OR_ABSENT = {0, 10, 32}  # success, referral (a group in another domain), noSuchObject
+_NOT_READABLE = 50
+
+
+@dataclass
+class GroupCache:
+    """What groups are themselves members of. Kept for one sign-in or one sync, so a removal is seen the next time."""
+    parents: dict[str, list[str]] = field(default_factory=dict)
+    by_sid: dict[bytes, str] = field(default_factory=dict)
+
+
+def _checked(conn: Connection, what: str) -> None:
+    code = conn.result.get("result")
+    if code == _NOT_READABLE:
+        log.warning("the service account may not read %s: nested groups above it are not seen", what)
+    elif code not in _FOUND_OR_ABSENT:
+        # A partial answer would take the user out of a group, and with it out of a stricter policy
+        raise DirectoryError(f"could not read {what}: {conn.result.get('description')}")
+
+
+def _domain_dn(dn: str) -> str:
+    """The part of a DN that names the AD domain: the base DN may be an OU that does not hold the groups."""
+    found = re.search(r"(?:^|,)\s*(dc\s*=.*)$", dn, re.IGNORECASE)
+    return found[1] if found else ""
+
+
+def _group_by_sid(conn: Connection, sid: bytes, user_dn: str, cache: GroupCache) -> str:
+    if sid not in cache.by_sid:
+        base = _domain_dn(user_dn)
+        dn = ""
+        if base:
+            conn.search(base, f"(objectSid={escape_bytes(sid)})", SUBTREE, attributes=["cn"], size_limit=2)
+            _checked(conn, "the primary group")
+            if len(conn.entries) == 1:
+                dn = conn.entries[0].entry_dn
+        cache.by_sid[sid] = dn
+    return cache.by_sid[sid]
+
+
+def inherited_groups(conn: Connection, user_dn: str, member_of: list[str], primary_sid: bytes, cache: GroupCache) -> list[str]:
+    """Groups the user is in only through other groups, plus the AD primary group. Walks up memberOf, which works for Active Directory,
+    Samba and OpenLDAP with the memberof overlay. Safe with groups that contain each other. Raises DirectoryError on a partial answer."""
+    conn.auto_referrals = False  # a group in another domain is skipped, instead of asking a server nobody set up
+    seen = {_norm_dn(g) for g in member_of}
+    out: list[str] = []
+    todo = list(member_of)
+    if primary_sid:
+        primary = _group_by_sid(conn, primary_sid, user_dn, cache)
+        if primary and _norm_dn(primary) not in seen:
+            seen.add(_norm_dn(primary))
+            out.append(primary)
+            todo.append(primary)
+    while todo:
+        dn = todo.pop()
+        key = _norm_dn(dn)
+        if key not in cache.parents:
+            conn.search(dn, "(objectClass=*)", BASE, attributes=["memberOf"])
+            _checked(conn, f"group {dn}")
+            cache.parents[key] = [str(g) for e in conn.entries for g in e.entry_attributes_as_dict.get("memberOf", [])]
+        for parent in cache.parents[key]:
+            if _norm_dn(parent) in seen:
+                continue
+            if len(seen) >= MAX_GROUPS:
+                raise DirectoryError(f"{user_dn} is in more than {MAX_GROUPS} groups")
+            seen.add(_norm_dn(parent))
+            out.append(parent)
+            todo.append(parent)
+    return out
+
+
+def _in_required_group(d: m.Directory, groups: list[str], nested: list[str]) -> bool:
+    return not d.required_group_dn.strip() or _norm_dn(d.required_group_dn) in {_norm_dn(g) for g in [*groups, *nested]}
 
 
 def _ad_disabled(uac: str) -> bool:
@@ -83,12 +177,16 @@ def _ad_disabled(uac: str) -> bool:
         return False
 
 
-def _search_user(conn: Connection, d: m.Directory, username: str) -> dict | None:
+def _search_user(conn: Connection, d: m.Directory, username: str, nested: bool = False) -> dict | None:
     flt = d.user_filter.replace("{username}", escape_filter_chars(username))
     conn.search(d.base_dn, flt, SUBTREE, attributes=USER_ATTRIBUTES, size_limit=2)
     if len(conn.entries) != 1:
         return None
-    return _attrs(d, conn.entries[0])
+    info = _attrs(d, conn.entries[0])
+    primary = info.pop("primary_group_sid")
+    if nested and d.nested_groups:
+        info["nested_groups"] = inherited_groups(conn, info["dn"], info["groups"], primary, GroupCache())
+    return info
 
 
 def _norm_dn(dn: str) -> str:
@@ -102,8 +200,10 @@ def mapped_groups(db: Session, d: m.Directory) -> list[m.Group]:
     return [g for g in groups if g.ldap_group_dn.strip()]
 
 
-def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str], mapped: list[m.Group] | None = None) -> None:
-    """Put a directory user in the OpenMFA group whose "LDAP group DN" they are a direct member of (the first one, by id).
+def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str], nested: list[str] | None = None,
+              mapped: list[m.Group] | None = None) -> None:
+    """Put a directory user in the OpenMFA group whose "LDAP group DN" they are a member of: a direct membership wins over one through
+    another group (nested), then the first one by id.
 
     A user who no longer matches leaves a mapped group, so removing someone in the directory takes effect at the next sign-in or sync.
     Groups without a DN are assigned by hand and never touched, unless the user matches a mapped group."""
@@ -111,8 +211,10 @@ def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str], m
         mapped = mapped_groups(db, d)
     if not mapped:
         return
-    have = {_norm_dn(g) for g in member_of}
-    match = next((g for g in mapped if _norm_dn(g.ldap_group_dn) in have), None)
+    match = None
+    for memberships in (member_of, nested or []):
+        have = {_norm_dn(g) for g in memberships}
+        match = match or next((g for g in mapped if _norm_dn(g.ldap_group_dn) in have), None)
     old = user.group
     if match is None and (old is None or not old.ldap_group_dn.strip()):
         return
@@ -124,11 +226,12 @@ def map_group(db: Session, d: m.Directory, user: m.User, member_of: list[str], m
                  detail=f"{old.name if old else 'no group'} -> {match.name if match else 'no group'} (directory {d.name})")
 
 
-def lookup(d: m.Directory, username: str) -> dict | None:
+def lookup(d: m.Directory, username: str, nested: bool = False) -> dict | None:
+    """nested: also read the groups inside groups, if the directory has that turned on (one more question per group)."""
     try:
         conn = _bind(d)
         try:
-            return _search_user(conn, d, username)
+            return _search_user(conn, d, username, nested)
         finally:
             conn.unbind()
     except (LDAPException, DirectoryError) as e:
@@ -138,7 +241,8 @@ def lookup(d: m.Directory, username: str) -> dict | None:
 
 
 def lookup_dn(d: m.Directory, dn: str) -> dict | None:
-    """Read one entry by DN (scope BASE) using the directory's service account. Returns the same attributes as lookup() or None."""
+    """Read one entry by DN (scope BASE) using the directory's service account. Returns the same attributes as lookup(), without nested
+    groups, or None."""
     if d.kind == "radius":
         return None
     try:
@@ -147,7 +251,9 @@ def lookup_dn(d: m.Directory, dn: str) -> dict | None:
             conn.search(dn, "(objectClass=*)", BASE, attributes=USER_ATTRIBUTES, size_limit=2)
             if len(conn.entries) != 1:
                 return None
-            return _attrs(d, conn.entries[0])
+            info = _attrs(d, conn.entries[0])
+            del info["primary_group_sid"]
+            return info
         finally:
             conn.unbind()
     except (LDAPException, DirectoryError) as e:
@@ -165,10 +271,10 @@ def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
         return upstream_radius.authenticate(d, username, password)
     if not password:
         return None
-    info = lookup(d, username)
+    info = lookup(d, username, nested=True)
     if not info or info["disabled"]:
         return None
-    if d.required_group_dn and d.required_group_dn.lower() not in [g.lower() for g in info["groups"]]:
+    if not _in_required_group(d, info["groups"], info["nested_groups"]):
         return None
     try:
         conn = _bind(d, info["dn"], password)
@@ -189,9 +295,11 @@ def test(d: m.Directory, username: str = "") -> dict:
         conn = _bind(d)
         res = {"ok": True, "message": "Service account bind succeeded."}
         if username:
-            u = _search_user(conn, d, username)
+            u = _search_user(conn, d, username, nested=True)
             res["user"] = u
             res["message"] += " User found." if u else " User NOT found with the user filter."
+            if u and not _in_required_group(d, u["groups"], u["nested_groups"]):
+                res["message"] += " But not a member of the required group, so sign-in is refused."
         conn.unbind()
         return res
     except (LDAPException, DirectoryError) as e:
@@ -206,6 +314,9 @@ def sync(db: Session, d: m.Directory) -> dict:
     try:
         mapped = mapped_groups(db, d)
         conn = _bind(d)
+        # Group lookups need their own connection: this one is in the middle of a paged search
+        groups_conn = _bind(d) if d.nested_groups else None
+        cache = GroupCache()
         entries = conn.extend.standard.paged_search(
             d.base_dn, d.sync_filter, SUBTREE, attributes=USER_ATTRIBUTES, paged_size=500, generator=True
         )
@@ -222,10 +333,14 @@ def sync(db: Session, d: m.Directory) -> dict:
 
             member_of = attrs.get("memberOf") or []
             groups = [str(g) for g in (member_of if isinstance(member_of, list) else [member_of])]
-            if d.required_group_dn and d.required_group_dn.lower() not in [g.lower() for g in groups]:
-                continue
             uname = first(d.username_attr)
             if not uname:
+                continue
+            nested: list[str] = []
+            if groups_conn is not None:
+                raw = e.get("raw_attributes") or {}
+                nested = inherited_groups(groups_conn, e["dn"], groups, _primary_group_sid(raw.get("objectSid"), raw.get("primaryGroupID")), cache)
+            if not _in_required_group(d, groups, nested):
                 continue
             u = db.scalar(select(m.User).where(m.User.username == uname))
             if not u:
@@ -239,12 +354,14 @@ def sync(db: Session, d: m.Directory) -> dict:
             u.email = first(d.email_attr)
             u.display_name = first(d.display_attr)
             u.phone = first(d.phone_attr) or u.phone
-            map_group(db, d, u, groups, mapped)
+            map_group(db, d, u, groups, nested, mapped)
             was_disabled = u.status == "disabled"
             u.status = "disabled" if _ad_disabled(first("userAccountControl")) else "active"
             if u.status == "disabled" and not was_disabled and u.id is not None:
                 backchannel.end_sessions(db, user_id=u.id, reason="user_disabled")
         conn.unbind()
+        if groups_conn is not None:
+            groups_conn.unbind()
         result = f"created {created}, updated {updated}"
         ok = True
     except (LDAPException, DirectoryError) as e:

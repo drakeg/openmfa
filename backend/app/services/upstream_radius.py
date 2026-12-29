@@ -43,7 +43,7 @@ def authenticate(d: m.Directory, username: str, password: str) -> dict | None:
         return None
     if reply.code != AccessAccept:
         return None
-    return {"dn": "", "username": username, "email": "", "phone": "", "display_name": "", "groups": [], "disabled": False}
+    return {"dn": "", "username": username, "email": "", "phone": "", "display_name": "", "groups": [], "nested_groups": [], "disabled": False}
 
 
 def test(d: m.Directory, username: str = "") -> dict:

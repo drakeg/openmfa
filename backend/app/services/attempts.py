@@ -10,6 +10,7 @@ earlier attempt is always visible as either a slot or a recorded failure.
 A slot expires after LEASE, so a worker that dies does not block an account for long."""
 import hashlib
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -18,6 +19,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from .. import models as m
+from ..db import SessionLocal
 
 log = logging.getLogger("openmfa.attempts")
 
@@ -30,6 +32,14 @@ BUSY = "too many sign-ins at once"
 
 class Busy(Exception):
     """Earlier attempts are still being checked and could reach the limit. Not a failed attempt: nothing was verified."""
+
+
+class Full(Busy):
+    """One try found no free slot. position: attempts in flight before this one."""
+
+    def __init__(self, position: int) -> None:
+        super().__init__()
+        self.position = position
 
 
 class LimitReached(Exception):
@@ -56,11 +66,41 @@ class Slot:
             log.exception("could not release an attempt slot")
             self._db.rollback()
 
+    def detach(self) -> "DetachedSlot":
+        """The same slot, for a caller that does not keep this session open."""
+        slot_id, self._id = self._id, None
+        return DetachedSlot(slot_id, self.position)
+
     def __enter__(self) -> "Slot":
         return self
 
     def __exit__(self, *exc) -> None:
         self.release()
+
+
+class DetachedSlot:
+    """A slot that opens a session of its own to be released. Safe to release twice and from any thread."""
+
+    def __init__(self, slot_id: int | None, position: int = 0) -> None:
+        self._id = slot_id
+        self._lock = threading.Lock()
+        self.position = position
+
+    @property
+    def held(self) -> bool:
+        return self._id is not None
+
+    def release(self) -> None:
+        with self._lock:
+            slot_id, self._id = self._id, None
+        if slot_id is None:
+            return
+        try:
+            with SessionLocal() as db:
+                db.execute(delete(m.AuthAttempt).where(m.AuthAttempt.id == slot_id))
+                db.commit()
+        except Exception:  # noqa: BLE001  the result is already committed; the lease frees the slot
+            log.exception("could not release an attempt slot")
 
 
 def _enter(db: Session, key: str) -> Slot:
@@ -85,6 +125,10 @@ def inflight(db: Session, key: str) -> int:
     return db.scalar(select(func.count(m.AuthAttempt.id)).where(m.AuthAttempt.key == key)) or 0
 
 
+def ip_key(action: str, ip: str) -> str:
+    return f"ip:{action}:{ip}"[:200]
+
+
 def user_key(user_id: int) -> str:
     return f"user:{user_id}"
 
@@ -95,20 +139,28 @@ def enter(db: Session, key: str, failures: Callable[[], int], limit: int, *, wai
     first_always: an attempt with nothing else in flight goes ahead even if the failures already reach the limit."""
     deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
     while True:
-        slot = _enter(db, key)
         try:
-            failed = failures()
-            if failed + slot.position < limit or (first_always and slot.position == 0):
-                return slot
-        except BaseException:
-            slot.release()
-            raise
-        slot.release()
-        if failed >= limit and not first_always:
-            raise LimitReached()
-        if slot.position >= limit + MAX_QUEUE or time.monotonic() >= deadline:
-            raise Busy()
+            return try_enter(db, key, failures, limit, first_always=first_always)
+        except Full as e:
+            if e.position >= limit + MAX_QUEUE or time.monotonic() >= deadline:
+                raise Busy() from e
         time.sleep(POLL_SECONDS)
+
+
+def try_enter(db: Session, key: str, failures: Callable[[], int], limit: int, *, first_always: bool = False) -> Slot:
+    """enter() without waiting. Raises LimitReached, or Full when earlier attempts could still reach the limit."""
+    slot = _enter(db, key)
+    try:
+        failed = failures()
+        if failed + slot.position < limit or (first_always and slot.position == 0):
+            return slot
+    except BaseException:
+        slot.release()
+        raise
+    slot.release()
+    if failed >= limit and not first_always:
+        raise LimitReached()
+    raise Full(slot.position)
 
 
 def enter_user(db: Session, user: m.User, policy: m.Policy, wait: float | None = None) -> Slot:

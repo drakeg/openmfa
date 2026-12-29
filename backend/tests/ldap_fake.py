@@ -41,6 +41,7 @@ class FakeLdap:
         self.reply_garbage = False  # answer searches with a non-LDAP frame
         self.reply_oversized = False  # answer searches with a frame header that declares 16 MiB
         self.search_delay = 0.0
+        self.fail_base: dict[str, int] = {}  # result code for a search with exactly this base
         self.port = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._server: asyncio.AbstractServer | None = None
@@ -180,7 +181,9 @@ class FakeLdap:
             end = start + page_size
             cookie_out = str(end).encode() if end < len(hits) else b""
             hits = hits[start:end]
-        code = 0
+        code = self.fail_base.get(req.base, 0)
+        if code:
+            hits = []
         if req.size_limit and not self.ignore_size_limit and len(hits) > req.size_limit:
             hits, code = hits[:req.size_limit], 4
         for dn, attrs in hits:

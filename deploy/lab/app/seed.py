@@ -47,7 +47,7 @@ with SessionLocal() as db:
     net = lab_network()
     d = upsert(db, m.Directory, "name", "Lab AD", {
         "url": "ldaps://ad:636", "bind_dn": "svc-openmfa@lab.openmfa.test", "bind_password_enc": encrypt(os.environ["LAB_AD_BIND_PASSWORD"]),
-    }, {"kind": "ad", "base_dn": BASE, "verify_tls": False})  # the lab controller makes its own certificate
+    }, {"kind": "ad", "base_dn": BASE, "verify_tls": False, "nested_groups": True})  # the lab controller makes its own certificate
     upsert(db, m.Group, "name", "VPN admins", {}, {
         "description": "Mapped from the VPN Admins group in the lab directory", "ldap_group_dn": f"CN=VPN Admins,CN=Users,{BASE}",
         "reply_attributes": {"Class": "vpn-admins", "Filter-Id": "full-access"}})

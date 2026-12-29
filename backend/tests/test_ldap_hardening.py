@@ -1,4 +1,5 @@
 """LDAP proxy under pressure: parallel guesses, slow clients, failures half way through a bind, and secret attributes by any name."""
+import asyncio
 import socket
 import threading
 import time
@@ -31,7 +32,6 @@ from app import models as m
 from app.config import get_settings
 from app.db import SessionLocal
 from app.ldap_proxy import ProxyConfig, ber, protocol, run_in_thread, service
-from app.ldap_proxy.gate import AttemptGate
 from app.ldap_proxy.upstream import Upstream
 from app.services import attempts, authflow, directory
 
@@ -72,15 +72,29 @@ def slow_directory(monkeypatch):
 
 # ---------------- attempt counters ----------------
 
-def test_gate_positions_and_double_release():
-    g = AttemptGate()
-    a, b = g.enter("k"), g.enter("k")
-    assert (a.position, b.position, g.enter("other").position) == (0, 1, 0)
+IP_KEY = attempts.ip_key(service.BIND_ACTION, "127.0.0.1")
+
+
+def _ip_slots() -> int:
+    for _ in range(50):  # a slot is released just after the answer is sent
+        with SessionLocal() as db:
+            if not (n := attempts.inflight(db, IP_KEY)):
+                return 0
+        time.sleep(0.05)
+    return n
+
+
+def test_detached_slot_double_release(client):
+    key = f"ip:test:{time.time_ns()}"
+    with SessionLocal() as db:
+        a, b = attempts._enter(db, key).detach(), attempts._enter(db, key).detach()
+    assert (a.position, b.position, a.held) == (0, 1, True)
     a.release()
     a.release()  # must not free b's slot
-    assert g.inflight("k") == 1
-    b.release()
-    assert g.inflight("k") == 0
+    with SessionLocal() as db:
+        assert (attempts.inflight(db, key), a.held) == (1, False)
+        b.release()
+        assert attempts.inflight(db, key) == 0
 
 
 def test_parallel_failures_are_all_counted_and_lock_once(client):
@@ -116,7 +130,7 @@ def test_parallel_guesses_cannot_pass_the_lockout_threshold(env, slow_directory)
     assert all(r.result == "failure" for r in binds(app))
     with SessionLocal() as db:
         assert attempts.inflight(db, attempts.user_key(u.id)) == 0
-    assert service.IP_GATE.inflight("127.0.0.1") == 0
+    assert _ip_slots() == 0
 
 
 def test_parallel_guesses_cannot_pass_the_address_limit(env, slow_directory, monkeypatch):
@@ -128,12 +142,67 @@ def test_parallel_guesses_cannot_pass_the_address_limit(env, slow_directory, mon
     assert codes.count(49) == 4 and set(codes) <= {49, 51, 53}
 
 
+def test_the_address_limit_is_shared_by_two_proxies(env, slow_directory, monkeypatch):
+    make_app(env, mfa_mode="push")
+    monkeypatch.setattr(get_settings(), "ldap_max_failures_per_ip", 4)
+    users = [make_user(env) for _ in range(12)]
+    second = run_in_thread(ProxyConfig(host="127.0.0.1", ldap_port=0, heartbeat_seconds=0))
+    ports = [env.port, second.ports["ldap"]]
+
+    def guess(i):
+        r = Raw(ports[i % 2])
+        try:
+            return r.bind(users[i].username, b"wrong")
+        finally:
+            r.close()
+
+    try:
+        codes = _parallel(12, guess)
+    finally:
+        second.stop()
+    assert len(slow_directory) == 4
+    assert codes.count(49) == 4 and set(codes) <= {49, 51, 53}
+    assert _ip_slots() == 0
+
+
+def test_a_slot_for_a_cancelled_connection_is_given_back(env, monkeypatch):
+    """The client hangs up while its slot is being taken: the address must not lose that slot for the length of the lease."""
+    make_app(env)
+    started = threading.Event()
+    real = service.enter_ip
+
+    def slow(db, ip):
+        slot = real(db, ip)
+        started.set()
+        time.sleep(0.5)
+        return slot
+
+    monkeypatch.setattr(service, "enter_ip", slow)
+    proxy = run_in_thread(ProxyConfig(host="127.0.0.1", ldap_port=0, heartbeat_seconds=0))
+    try:
+        async def cancelled():
+            task = asyncio.ensure_future(proxy.server.enter_ip("127.0.0.1"))
+            await asyncio.sleep(0.2)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                return True
+
+        assert asyncio.run_coroutine_threadsafe(cancelled(), proxy._loop).result(5)
+        assert started.is_set()
+        assert _ip_slots() == 0
+    finally:
+        proxy.stop()
+
+
 def test_an_attempt_that_cannot_get_a_slot_is_busy_and_audited(env, slow_directory, monkeypatch):
     app = make_app(env)
     u = make_user(env)
     monkeypatch.setattr(service, "GATE_WAIT_SECONDS", 0.0)
     monkeypatch.setattr(get_settings(), "ldap_max_failures_per_ip", 1)
-    held = service.IP_GATE.enter("127.0.0.1")
+    with SessionLocal() as db:  # another proxy is checking an attempt from this address
+        held = attempts._enter(db, IP_KEY).detach()
     try:
         assert do_bind(connect(env), u.username, u.password + u.code()) == 51
     finally:

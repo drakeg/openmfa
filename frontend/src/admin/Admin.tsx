@@ -10,10 +10,13 @@ import { NavItem, PageHead, Shell, StaffGate } from "../staff/Shell";
 import { Badge, BulkBar, CheckAll, CheckOne, Empty, Err, Field, Icon, Modal, SkeletonCard, SkeletonRows, Sort, SortTh, sortRows, Status, useSelection, useBrand, useBrandReload, useConfirm, useLoad, useToast } from "../ui";
 import { EditModal, FormFields, Spec } from "./Form";
 import LdapApps from "./LdapApps";
+import GoLive from "./GoLive";
+import UnknownDevices from "./UnknownDevices";
 import SsoApps from "./SsoApps";
 
 const NAV: NavItem[] = [
   { to: "/admin", label: "Dashboard", icon: "chart", section: "Overview" },
+  { to: "/admin/go-live", label: "Go-live check", icon: "check", section: "Overview" },
   { to: "/admin/users", label: "Users", icon: "users", section: "Identity" },
   { to: "/admin/groups", label: "Groups", icon: "layers", section: "Identity" },
   { to: "/admin/directories", label: "Directories", icon: "folder", section: "Identity" },
@@ -39,6 +42,7 @@ export default function Admin() {
           <Shell staff={s} title="Administration" nav={NAV}>
             <Routes>
               <Route index element={<Dashboard />} />
+              <Route path="go-live" element={<GoLive />} />
               <Route path="users" element={<Users />} />
               <Route path="users/:id" element={<AdminUser />} />
               <Route path="groups" element={<Groups />} />
@@ -280,16 +284,19 @@ function ImportModal({ title, path, help, onClose, psk }: { title: string; path:
 }
 
 /* ---------------- generic config list ---------------- */
-function ConfigList({ title, sub, path, specs, columns, blank, extraActions, editExtra }: {
+function ConfigList({ title, sub, path, specs, columns, blank, extraActions, editExtra, prefill, onSaved }: {
   title: string; sub: string; path: string; specs: Spec[]; blank: any;
   columns: { label: string; render: (r: any) => React.ReactNode }[];
   extraActions?: (r: any, reload: () => void) => React.ReactNode;
   editExtra?: (v: any, set: (v: any) => void) => React.ReactNode;
+  prefill?: any; // a new object opens the Add form with these values
+  onSaved?: () => void;
 }) {
   const list = useLoad(() => api<any[]>(path, { realm: "staff" }));
   const [edit, setEdit] = useState<any>(null);
   const toast = useToast();
   const confirm = useConfirm();
+  useEffect(() => { if (prefill) setEdit({ ...blank, ...prefill }); }, [prefill]);
   return (
     <>
       <PageHead title={title} sub={sub} actions={<Can role="admin"><button className="btn primary" onClick={() => setEdit(blank)}><Icon n="plus" size={16} />Add</button></Can>} />
@@ -313,7 +320,7 @@ function ConfigList({ title, sub, path, specs, columns, blank, extraActions, edi
           </table>
         )}
       </div>
-      {edit && <EditModal title={edit.id ? `Edit ${edit.name}` : `Add to ${title.toLowerCase()}`} path={path} specs={specs} initial={edit} extra={editExtra} onClose={(s) => { setEdit(null); s && list.reload(); }} />}
+      {edit && <EditModal title={edit.id ? `Edit ${edit.name}` : `Add to ${title.toLowerCase()}`} path={path} specs={specs} initial={edit} extra={editExtra} onClose={(s) => { setEdit(null); if (s) { list.reload(); onSaved?.(); } }} />}
     </>
   );
 }
@@ -362,9 +369,12 @@ function Groups() {
 function RadiusClients() {
   const refs = useRefs();
   const toast = useToast();
+  const [prefill, setPrefill] = useState<any>(null);
+  const [saves, setSaves] = useState(0);
   return (
     <>
-      <ConfigList title="RADIUS clients" sub="VPN concentrators, firewalls, Wi-Fi controllers and other NAS devices allowed to send requests. Changes sync to FreeRADIUS within 30 seconds."
+      <UnknownDevices key={saves} onAdd={(address) => setPrefill({ address })} />
+      <ConfigList title="RADIUS clients" prefill={prefill} onSaved={() => setSaves((n) => n + 1)} sub="VPN concentrators, firewalls, Wi-Fi controllers and other NAS devices allowed to send requests. Changes sync to FreeRADIUS within 30 seconds."
         path="/api/admin/radius-clients"
         specs={[
           { key: "name", label: "Short name", hint: "Letters, numbers, - and _" }, { key: "address", label: "IP address or CIDR", hint: "e.g. 10.0.0.5 or 10.0.0.0/24" },
@@ -403,6 +413,7 @@ function Directories() {
           { key: "bind_dn", label: "Service account DN / UPN" }, { key: "bind_password", label: "Service account password / RADIUS shared secret", type: "password" },
           { key: "base_dn", label: "Base DN", full: true }, { key: "user_filter", label: "User lookup filter", hint: "{username} is replaced", full: true },
           { key: "sync_filter", label: "Sync filter", full: true }, { key: "required_group_dn", label: "Only members of group DN (optional)", full: true },
+          { key: "nested_groups", label: "Include nested groups", type: "bool", full: true, show: (v) => v.kind !== "radius", hint: "Also count groups inside groups, and Active Directory's primary group. This can let more people in: check the required group and your groups first." },
           { key: "username_attr", label: "Username attribute" }, { key: "display_attr", label: "Display name attribute" },
           { key: "email_attr", label: "Email attribute" }, { key: "phone_attr", label: "Mobile attribute" },
           { key: "start_tls", label: "Use StartTLS (ldap://)", type: "bool" }, { key: "verify_tls", label: "Verify TLS certificate", type: "bool" },
@@ -410,7 +421,7 @@ function Directories() {
           { key: "priority", label: "Priority (lower first)", type: "number" },
           { key: "sync_interval_minutes", label: "Automatic sync every (minutes)", type: "number", hint: "0 = manual only. 60 is a good default." },
         ]}
-        blank={{ name: "", kind: "ad", url: "ldaps://", sync_interval_minutes: 60, base_dn: "", user_filter: "(&(objectClass=user)(sAMAccountName={username}))", sync_filter: "(&(objectClass=user)(objectCategory=person))", username_attr: "sAMAccountName", display_attr: "displayName", email_attr: "mail", phone_attr: "mobile", verify_tls: true, auto_provision: true, enabled: true, priority: 10 }}
+        blank={{ name: "", kind: "ad", url: "ldaps://", sync_interval_minutes: 60, base_dn: "", user_filter: "(&(objectClass=user)(sAMAccountName={username}))", sync_filter: "(&(objectClass=user)(objectCategory=person))", username_attr: "sAMAccountName", display_attr: "displayName", email_attr: "mail", phone_attr: "mobile", verify_tls: true, nested_groups: true, auto_provision: true, enabled: true, priority: 10 }}
         extraActions={(r, reload) => <>
           <button className="btn sm" onClick={() => setTest(r)}>Test</button>
           <button className="btn sm" onClick={async () => { toast("Sync started…"); const s = await api(`/api/admin/directories/${r.id}/sync`, { realm: "staff", method: "POST" }); toast(s.message, !s.ok); reload(); }}>Sync now</button>

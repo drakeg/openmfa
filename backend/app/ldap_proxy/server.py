@@ -16,9 +16,9 @@ from typing import Literal
 from .. import __version__
 from ..config import Settings
 from ..db import SessionLocal
+from ..services import attempts
 from . import service
 from .ber import BerError, frame_length
-from .gate import Slot
 from .protocol import (
     ABANDON_REQ,
     BIND_REQ,
@@ -251,6 +251,32 @@ class ProxyServer:
     async def run_db(self, fn, *args):
         """run_sync for a service function that takes a Session first."""
         return await self.run_sync(_db_call, fn, *args)
+
+    async def release(self, slot: attempts.DetachedSlot) -> None:
+        """Free a slot in the worker pool, even when the pool is saturated or the connection is being cancelled."""
+        if not slot.held or self._executor is None:
+            return
+        try:
+            await asyncio.shield(asyncio.get_running_loop().run_in_executor(self._executor, slot.release))
+        except RuntimeError:  # the pool has shut down; the slot's lease frees it
+            log.debug("slot not released: shutting down")
+
+    async def enter_ip(self, ip: str) -> attempts.DetachedSlot | None:
+        """service.enter_ip. A slot taken for a connection that is cancelled meanwhile is given back."""
+        task = asyncio.ensure_future(self.run_db(service.enter_ip, ip))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(self._give_back)
+            raise
+
+    def _give_back(self, task: asyncio.Future) -> None:
+        if task.cancelled() or task.exception() is not None or task.result() is None or self._executor is None:
+            return
+        try:
+            self._executor.submit(task.result().release)
+        except RuntimeError:
+            log.debug("slot not released: shutting down")
 
     def should_audit_refusal(self, ip: str) -> bool:
         now = time.monotonic()
@@ -600,26 +626,16 @@ class Connection:
             return None, code
         return up, 0
 
-    async def _enter_ip_gate(self) -> Slot | None:
-        """Take a slot for one attempt from this address, so parallel guesses cannot pass the per-address limit. None: over the limit.
-
-        Waits without holding a worker, because the attempts it waits for may still need one."""
+    async def _enter_ip_gate(self) -> attempts.DetachedSlot | None:
+        """Take a slot for one attempt from this address, so parallel guesses cannot pass the per-address limit, also when they go to
+        several proxies. None: over the limit. Waits without holding a worker, because the attempts it waits for may still need one."""
         deadline = time.monotonic() + service.GATE_WAIT_SECONDS
-        limit = service.ip_limit()
         while True:
-            slot = service.IP_GATE.enter(self.peer_ip)
             try:
-                failures = await self.server.run_db(service.ip_failures, self.peer_ip)
-            except BaseException:
-                slot.release()
-                raise
-            if failures + slot.position < limit:
-                return slot
-            slot.release()
-            if failures >= limit:
-                return None
-            if time.monotonic() >= deadline:
-                raise BusyError()
+                return await self.server.enter_ip(self.peer_ip)
+            except attempts.Full as e:
+                if e.position >= service.ip_limit() + attempts.MAX_QUEUE or time.monotonic() >= deadline:
+                    raise BusyError() from e
             await asyncio.sleep(service.GATE_POLL_SECONDS)
 
     async def _bind_decide(self, req, app: service.AppSnapshot) -> tuple[ResultCode, str]:
@@ -656,9 +672,9 @@ class Connection:
         try:
             return await self._bind_checked(req.name, password, app, slot)
         finally:
-            slot.release()  # after the result is committed; authenticate_user releases it earlier while a push is waiting
+            await self.server.release(slot)  # after the result is committed; authenticate_user releases it earlier while a push is waiting
 
-    async def _bind_checked(self, name: str, password: str, app: service.AppSnapshot, slot: Slot) -> tuple[ResultCode, str]:
+    async def _bind_checked(self, name: str, password: str, app: service.AppSnapshot, slot: attempts.DetachedSlot) -> tuple[ResultCode, str]:
         if not normalize_bind_name(name):
             await self._record(app, "invalid bind DN")
             return ResultCode.INVALID_CREDENTIALS, service.GENERIC_FAILURE

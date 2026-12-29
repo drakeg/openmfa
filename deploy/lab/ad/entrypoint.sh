@@ -33,12 +33,19 @@ if [ ! -f "$DONE" ]; then
   samba-tool user disable carol >/dev/null
   # For check.py, which resets them on every run
   i=10
-  for u in radius group ldap oidc saml push sms lock none; do
+  for u in radius group ldap oidc saml push sms lock none nested; do
     i=$((i + 1))
     add "chk-$u" Check "$u" "+155501000$i"
   done
   samba-tool user create chk-accent 'Pässwört-€-2026' --given-name=Check --surname=accent --mail-address=chk-accent@lab.openmfa.test >/dev/null
   samba-tool group addmembers "VPN Admins" alice,chk-group >/dev/null
+  # VPN Admins contains IT, which contains IT Support: chk-nested is a VPN admin only through both
+  samba-tool group add "IT" >/dev/null
+  samba-tool group add "IT Support" >/dev/null
+  samba-tool group addmembers "VPN Admins" "IT" >/dev/null
+  samba-tool group addmembers "IT" "IT Support" >/dev/null
+  samba-tool group addmembers "IT Support" "IT" >/dev/null  # a loop, which Active Directory allows
+  samba-tool group addmembers "IT Support" chk-nested >/dev/null
   touch "$DONE"
 fi
 
