@@ -34,6 +34,7 @@ For several RADIUS servers, create one API key per server under **Admin → API 
 | Ports | 1812 auth, 1813 accounting |
 | Timeout | 30–60 s (must exceed the policy push timeout) |
 | Retries | 1 |
+| Calling-Station-Id | The user's address, if the device can send it. Wrong guesses are limited per caller (see OPERATIONS.md), and it is in the audit log |
 | Challenge support | Required for challenge mode; otherwise use an `append` policy |
 
 Examples:

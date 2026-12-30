@@ -26,6 +26,7 @@ deploy/lab/lab.sh up && deploy/lab/lab.sh check   # needs Docker; when touching 
 - The RADIUS path must fail closed. Only `control:Response-Packet-Type = Access-Accept` may accept.
 - The LDAP proxy must fail closed too: only the explicit success branch of the bind may mark a connection as signed in; any error, timeout or exception leaves it anonymous.
 - Sign-in attempt limits must hold under parallel requests: change `failed_attempts` with `authflow.register_failure` / `claim_success`, check a password or code only while holding a slot from `services/attempts.py`, and release it only after the result is committed.
+- RADIUS guesses hold two slots, the caller's and the user's (`attempts.Stacked`). Only the audit details in `radius.GUESSES` count toward the limit per caller, so a new kind of failed guess must be added there.
 - One-time things (codes, push approvals, challenges) are used up with a conditional UPDATE or under `otp.lock_user`, never by read-then-write.
 - Never store secrets in plain text; use `security.encrypt` / `lookup_hash`.
 - Read request bodies from FreeRADIUS with `radius.read_body`, never `request.json()`: they are not always valid JSON.

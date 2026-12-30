@@ -110,6 +110,81 @@ def undecryptable(db: Session) -> tuple[int, int]:
     return looked, bad
 
 
+# ---------------- what the devices send ----------------
+
+PILOT_DAYS = 30
+SHARED_CALLER_USERS = 3  # this many users with one caller address between them: probably not their own
+
+
+def callers(db: Session, c: m.RadiusClient) -> str:
+    """What this device puts in Calling-Station-Id. "own": something else than its own address, "none", "shared": the same for everybody,
+    "": no sign-in to tell from."""
+    events = (m.AuditEvent.action == "radius_auth", m.AuditEvent.client == shortname(c.name), m.AuditEvent.source_ip != "",
+              m.AuditEvent.ts >= m.utcnow() - timedelta(days=PILOT_DAYS))
+    seen = db.scalars(select(m.AuditEvent.source_ip).where(*events).distinct().limit(100)).all()
+    if not seen:
+        return ""
+    network = ipaddress.ip_network(c.address, strict=False)
+
+    def device(text: str) -> bool:  # without a caller, the audit log has the device's address
+        try:
+            return ipaddress.ip_address(text) in network
+        except ValueError:
+            return False
+
+    if all(device(s) for s in seen):
+        return "none"
+    if len(seen) == 1:
+        users = db.scalar(select(func.count(func.distinct(m.AuditEvent.username))).where(*events, m.AuditEvent.result == "success")) or 0
+        if users >= SHARED_CALLER_USERS:
+            return "shared"
+    return "own"
+
+
+def _callers(db: Session, clients: list[m.RadiusClient], add) -> None:
+    title, where = ("callers", "Limit per caller"), "/admin/radius"
+    sends = {c.name: callers(db, c) for c in clients}
+    shared = [c.name for c in clients if sends[c.name] == "shared" and c.limit_callers]
+    none = [c.name for c in clients if sends[c.name] == "none"]
+    off = [c.name for c in clients if not c.limit_callers]
+    if get_settings().radius_max_failures_per_caller <= 0:
+        add("VPN and network devices", *title, "warn", "Turned off, so guesses at made-up usernames are not limited. Set OPENMFA_RADIUS_MAX_FAILURES_PER_CALLER.", where)
+    elif shared:
+        add("VPN and network devices", *title, "warn", f"{_names(shared)}: all users have the same caller address, so one person's mistakes can shut out everybody. "
+            "Have the device send the user's address, or turn off its limit.", where)
+    elif none:
+        add("VPN and network devices", *title, "warn", f"{_names(none)}: the caller's address is not sent (Calling-Station-Id), so guesses at made-up usernames "
+            "are not limited. Turn it on in the device if it can.", where)
+    elif off:
+        add("VPN and network devices", *title, "warn", f"Turned off for {_names(off)}, so guesses at made-up usernames are not limited there.", where)
+    elif any(sends.values()):
+        add("VPN and network devices", *title, "ok", "Devices send the caller's address, and too many wrong guesses from one are refused.", where)
+
+
+def pilot(db: Session) -> list[dict]:
+    """For each device, which steps of the pilot (docs/PILOT.md) the audit log has seen in the last PILOT_DAYS. Steps that not every device
+    can do are optional."""
+    since, out = m.utcnow() - timedelta(days=PILOT_DAYS), []
+    for c in db.scalars(select(m.RadiusClient).where(m.RadiusClient.enabled.is_(True)).order_by(m.RadiusClient.name)):
+        def last(action: str, *where, name: str = shortname(c.name)) -> datetime | None:
+            return db.scalar(select(func.max(m.AuditEvent.ts)).where(m.AuditEvent.action == action, m.AuditEvent.client == name,
+                                                                    m.AuditEvent.ts >= since, *where))
+        good, bad = m.AuditEvent.result == "success", m.AuditEvent.result == "failure"
+        sends = callers(db, c)
+        steps = [
+            ("Signed in with a code", last("radius_auth", good, m.AuditEvent.method.not_in(("", "push", "grace", "emergency"))), True),
+            ("Signed in with a push approval", last("radius_auth", good, m.AuditEvent.method == "push"), True),
+            ("Wrong password refused", last("radius_auth", bad, m.AuditEvent.detail == "invalid first factor"), True),
+            ("Wrong code refused", last("radius_auth", bad, m.AuditEvent.detail == "invalid security code"), True),
+            ("Accounting received", last("radius_accounting"), False),
+        ]
+        rows = [{"step": s, "done": bool(at), "required": need, "detail": _ago(at) if at else ""} for s, at, need in steps]
+        said = {"own": "", "none": "not sent", "shared": "the same for all users", "": ""}[sends]
+        rows.append({"step": "Caller's address received", "done": sends == "own", "required": False, "detail": said})
+        out.append({"device": c.name, "address": c.address, "steps": rows, "complete": all(r["done"] for r in rows if r["required"])})
+    return out
+
+
 # ---------------- checks ----------------
 
 def _ago(t: datetime) -> str:
@@ -240,6 +315,7 @@ def report(db: Session) -> dict:
         add("VPN and network devices", "tried", "Real sign-ins", "warn" if quiet else "ok",
             f"Nobody has signed in through {_names(quiet)} in the last 30 days. Try it with a pilot user." if quiet else "Users sign in through every device.",
             "/admin/audit")
+        _callers(db, clients, add)
     ignored = [r.address for r in unknown(db)]
     if ignored:
         add("VPN and network devices", "unknown", "Unknown devices", "warn", f"FreeRADIUS ignores requests from {_names(ignored)}. Add them if they are yours.",

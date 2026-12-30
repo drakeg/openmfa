@@ -188,3 +188,23 @@ Limitations
 - Not tested against Microsoft's Active Directory (backlog 19); groups in other domains of a forest are skipped
 - Guesses over RADIUS are limited per account only (backlog 22)
 - Directories that existed before this sprint keep nested groups off until somebody turns it on
+
+## Sprint 12 — Limit per RADIUS caller, pilot guide (2026-12-30)
+
+Delivered
+- ✅ Limit on wrong passwords and codes per caller (Calling-Station-Id) of each RADIUS device, also for usernames that do not exist (backlog 22). Holds under parallel requests, and a port or another notation of the same address does not get around it. Switch per device, and one setting for all
+- ✅ Go-live check: devices that send no caller address, or the same one for everybody
+- ✅ For the first live pilot (backlog 21): `docs/PILOT.md`, `python -m app.cli pilot` and `lab.sh pilot`
+- ✅ `lab.sh check`: 20 checks (the limit per caller)
+
+Fixed on the way
+- ✅ A directory that cannot be reached no longer counts as a wrong password over RADIUS, so an outage does not lock accounts
+- ✅ On PostgreSQL, a Calling-Station-Id longer than 64 characters or a username longer than 150 ended in a server error (the sign-in was refused, but nothing was recorded for the caller)
+
+Not done
+- The live pilot itself (backlog 21): it needs the VPN device and a phone
+
+Limitations
+- People behind one address share the limit
+- A device that sends no caller address has no limit for made-up usernames
+- An IPv6 caller is limited by its full address, not by its network

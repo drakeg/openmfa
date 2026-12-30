@@ -3,6 +3,7 @@
     docker compose exec openmfa python -m app.cli reset-admin NAME   new temporary password, MFA set up again, unlocked
     docker compose exec openmfa python -m app.cli admins             who can sign in to the consoles
     docker compose exec openmfa python -m app.cli check              the go-live check (exit code 1 if something fails)
+    docker compose exec openmfa python -m app.cli pilot              which pilot steps each VPN has been through (see docs/PILOT.md)
     docker compose exec openmfa python -m app.cli verify-key         can this OPENMFA_SECRET_KEY read the database?
 
 backup.sh and restore.sh use "mark"."""
@@ -50,6 +51,20 @@ def check(db, args) -> int:
     return 0 if r["ready"] else 1
 
 
+def pilot(db, args) -> int:
+    devices = readiness.pilot(db)
+    if not devices:
+        print("No RADIUS client is registered yet. Add your VPN under Admin, RADIUS clients.")
+        return 1
+    for d in devices:
+        print(f"{d['device']} ({d['address']})")
+        for s in d["steps"]:
+            state = "DONE" if s["done"] else "TODO" if s["required"] else "-"
+            print(f"  {state:4}  {s['step']}{': ' + s['detail'] if s['detail'] else ''}{'' if s['required'] else ' (optional)'}")
+    print("\nNot visible from here: that the VPN refuses everybody while OpenMFA is stopped. Try it by hand.")
+    return 0 if all(d["complete"] for d in devices) else 1
+
+
 def verify_key(db, args) -> int:
     looked, bad = readiness.undecryptable(db)
     if bad:
@@ -72,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("username")
     p.set_defaults(run=reset_admin)
     sub.add_parser("check", help="go-live check").set_defaults(run=check)
+    sub.add_parser("pilot", help="pilot steps seen for each VPN").set_defaults(run=pilot)
     sub.add_parser("verify-key", help="check OPENMFA_SECRET_KEY against the database").set_defaults(run=verify_key)
     p = sub.add_parser("mark", help="used by backup.sh and restore.sh")
     p.add_argument("what", choices=sorted(MARKS))

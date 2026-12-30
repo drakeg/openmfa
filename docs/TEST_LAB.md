@@ -50,7 +50,7 @@ About 15 minutes. Tick them off:
 
 ## What `check` covers
 
-Directory sign-in, sync and group mapping, also through nested groups and the primary group; RADIUS with a challenge, with password and code together, attributes, accounting, code reuse, users who are disabled or have no method; push approve and deny; a text message from sending to sign-in; the LDAP proxy with and without TLS and code; OIDC and SAML including forged and repeated answers; lockout and its alert; the audit log; an unknown device showing up in the admin console; a backup that can be restored; and that the VPN refuses everybody while OpenMFA is down (it stops OpenMFA for a few seconds).
+Directory sign-in, sync and group mapping, also through nested groups and the primary group; RADIUS with a challenge, with password and code together, attributes, accounting, code reuse, users who are disabled or have no method; push approve and deny; a text message from sending to sign-in; the LDAP proxy with and without TLS and code; OIDC and SAML including forged and repeated answers; lockout and its alert; the limit per VPN caller; the audit log; an unknown device showing up in the admin console; a backup that can be restored; and that the VPN refuses everybody while OpenMFA is down (it stops OpenMFA for a few seconds).
 
 It uses its own users (`chk-…`) and resets them each time, so your own test accounts stay as they are. Wait 10 minutes if you run it many times in a row: the LDAP proxy stops answering an address after 20 failed sign-ins, and each run makes one or two on purpose.
 
@@ -87,11 +87,16 @@ Add it in `/admin` → **Directories** next to the lab's, with a read-only servi
 | `lab.sh up` | Build and start. Run it again after changing the code or `deploy/lab/.env` |
 | `lab.sh check` | Automatic check |
 | `lab.sh backup`, `lab.sh restore FILE` | The backup and restore commands of a real installation, on the lab |
+| `lab.sh pilot` | Which steps of the [pilot](PILOT.md) each VPN has been through |
 | `lab.sh status`, `lab.sh logs [name]` | Containers and logs |
 | `lab.sh down` | Stop, keep the data |
 | `lab.sh reset` | Stop and delete the data, for a new first run |
 
 Ports and addresses are in `deploy/lab/.env`, which `up` creates with random secrets.
+
+## First live pilot
+
+[PILOT.md](PILOT.md) is the step-by-step version of this with a real VPN device and real phones.
 
 ## Before you go live
 

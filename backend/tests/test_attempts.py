@@ -572,7 +572,7 @@ def test_staff_disabled_during_the_check_is_refused(client, staff, monkeypatch):
 
 # ---------------- migration ----------------
 
-HEAD = "0012"
+HEAD = "0013"
 
 
 def test_migration_0011(tmp_path):
@@ -592,5 +592,5 @@ def test_models_match_the_migrations(client):
     from alembic.migration import MigrationContext
 
     with engine.connect() as c:
-        diff = [d for d in compare_metadata(MigrationContext.configure(c), m.Base.metadata) if any(x in repr(d) for x in ("auth_attempts", "unknown_radius", "nested_groups"))]
+        diff = [d for d in compare_metadata(MigrationContext.configure(c), m.Base.metadata) if any(x in repr(d) for x in ("auth_attempts", "unknown_radius", "nested_groups", "limit_callers"))]
     assert diff == []

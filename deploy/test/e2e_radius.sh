@@ -112,7 +112,14 @@ echo "User-Name=bob,State=$STATE,Message-Authenticator=0x00" | rc | grep -q "Acc
 echo "9. accented letters in a password, and binary attributes from the NAS"
 OUT=$(printf 'User-Name="uma",User-Password="Pässwört-€-1",Message-Authenticator=0x00\n' | rc)
 echo "$OUT" | grep -q "No sign-in method enrolled" || fail "accented password not understood"
-echo "10. API down -> fail closed"
+echo "10. too many guesses at made-up usernames shut out that caller, and only that one"
+for i in $(seq 20); do
+  echo "User-Name=ghost$i,User-Password=x,Calling-Station-Id=\"203.0.113.9:$((40000 + i))\"" | rc | grep -q "Authentication failed" || fail "guess $i not refused the usual way"
+done
+echo 'User-Name=alice,User-Password=Alice!Pass1,Calling-Station-Id="203.0.113.9"' | rc | grep -q "Too many failed sign-ins" || fail "caller not limited"
+echo 'User-Name=alice,User-Password=Alice!Pass1,Calling-Station-Id="203.0.113.10"' | rc | grep -q "Access-Challenge" || fail "another caller was limited too"
+echo 'User-Name=alice,User-Password=Alice!Pass1' | rc | grep -q "Access-Challenge" || fail "a device that sends no caller was limited"
+echo "11. API down -> fail closed"
 kill $API_PID; sleep 1
 echo 'User-Name=alice,User-Password=Alice!Pass1' | rc | grep -q "Access-Reject" || fail "did not fail closed"
 echo "ALL RADIUS E2E CHECKS PASSED"
