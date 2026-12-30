@@ -14,6 +14,7 @@ Usage: deploy/lab/lab.sh <command>
   check          run real sign-ins against every part and print PASS or FAIL
   backup [dir]   run deploy/backup.sh on the lab
   restore ...    run deploy/restore.sh on the lab
+  pilot          which pilot steps each VPN has been through (docs/PILOT.md)
   status         show the containers
   logs [name]    follow the logs (openmfa, freeradius, ad, ldap-proxy, lab-apps, mailpit)
   down           stop the lab, keep its data
@@ -132,6 +133,7 @@ case "${1:-}" in
     exit $rc ;;
   backup) need_env; shift; ROOT=$PWD; cd "$START"; "$ROOT/deploy/backup.sh" "${@:-$ROOT/backups/lab}" ;;
   restore) need_env; shift; ROOT=$PWD; cd "$START"; "$ROOT/deploy/restore.sh" "$@" ;;
+  pilot) need_env; dc exec -T openmfa python -m app.cli pilot ;;
   status) need_env; dc ps ;;
   logs) need_env; shift; dc logs -f --tail 100 "$@" ;;
   down) need_env; dc down ;;

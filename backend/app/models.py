@@ -188,7 +188,7 @@ class AuthAttempt(Base):
 
     __tablename__ = "auth_attempts"
     id: Mapped[int] = mapped_column(primary_key=True)
-    key: Mapped[str] = mapped_column(String(200), index=True)  # what is limited: "user:<id>", "staff:<id>", "ip:<action>:<address>"
+    key: Mapped[str] = mapped_column(String(200), index=True)  # what is limited: "user:<id>", "staff:<id>", "ip:<action>:<address>", "caller:<hash>"
     expires_at: Mapped[datetime] = mapped_column(DateTime)
 
 
@@ -214,6 +214,7 @@ class RadiusClient(Base):
     description: Mapped[str] = mapped_column(String(300), default="")
     policy_id: Mapped[int | None] = mapped_column(ForeignKey("policies.id"), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    limit_callers: Mapped[bool] = mapped_column(Boolean, default=True)  # off for a device that sends the same Calling-Station-Id for everybody
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

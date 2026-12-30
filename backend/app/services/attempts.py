@@ -78,6 +78,18 @@ class Slot:
         self.release()
 
 
+class Stacked(Slot):
+    """Two slots for one attempt, such as the caller's and the user's. Released together, the inner one first."""
+
+    def __init__(self, outer: Slot, inner: Slot) -> None:
+        super().__init__(position=inner.position)
+        self._slots = (inner, outer)
+
+    def release(self) -> None:
+        for s in self._slots:
+            s.release()
+
+
 class DetachedSlot:
     """A slot that opens a session of its own to be released. Safe to release twice and from any thread."""
 
@@ -127,6 +139,11 @@ def inflight(db: Session, key: str) -> int:
 
 def ip_key(action: str, ip: str) -> str:
     return f"ip:{action}:{ip}"[:200]
+
+
+def caller_key(client: str, caller: str) -> str:
+    """Hashed: both parts come from outside and may contain anything."""
+    return "caller:" + hashlib.sha256(f"{client}\0{caller}".encode()).hexdigest()
 
 
 def user_key(user_id: int) -> str:

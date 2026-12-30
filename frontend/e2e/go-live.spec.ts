@@ -52,3 +52,21 @@ test("directories: nested groups are on for a new one, and not offered for RADIU
   await field(page, "Type").selectOption("radius");
   await expect(modal(page).getByLabel("Include nested groups")).toHaveCount(0);
 });
+
+test("RADIUS client: the limit per caller is on for a new one and can be turned off", async ({ adminPage: page, api }, info) => {
+  await page.goto("/admin/radius");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const limit = modal(page).getByLabel("Limit wrong guesses per caller");
+  await expect(limit).toBeChecked();
+  const name = `limit-${info.project.name}-${Date.now()}`;
+  await field(page, "Short name").fill(name);
+  await field(page, "IP address or CIDR").fill("192.0.2.77");
+  await modal(page).getByRole("button", { name: "Generate a strong secret" }).click();
+  await limit.uncheck();
+  await checkLook(page, info, "radius-client-form");
+  await modal(page).getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("cell", { name })).toBeVisible();
+  const made = (await (await api.get("/api/admin/radius-clients")).json()).find((c: any) => c.name === name);
+  expect(made.limit_callers).toBe(false);
+  await api.delete(`/api/admin/radius-clients/${made.id}`);
+});

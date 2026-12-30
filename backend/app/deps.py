@@ -50,7 +50,8 @@ RATE_WINDOW_MIN = 10
 RATE_MAX_FAILURES = 20
 
 
-def recent_ip_failures(db: Session, ip: str, actions: tuple[str, ...], ignore_details: tuple[str, ...] = ()) -> int:
+def recent_ip_failures(db: Session, ip: str, actions: tuple[str, ...], ignore_details: tuple[str, ...] = (),
+                       only_details: tuple[str, ...] = (), client: str | None = None) -> int:
     """Failed sign-ins from one IP in the throttle window, counted from the audit log (works across workers and restarts)."""
     from datetime import timedelta
 
@@ -61,6 +62,10 @@ def recent_ip_failures(db: Session, ip: str, actions: tuple[str, ...], ignore_de
         m.AuditEvent.source_ip == ip, m.AuditEvent.result == "failure", m.AuditEvent.action.in_(actions), m.AuditEvent.ts >= since)
     if ignore_details:
         q = q.where(func.coalesce(m.AuditEvent.detail, "").not_in(ignore_details))
+    if only_details:
+        q = q.where(m.AuditEvent.detail.in_(only_details))
+    if client is not None:
+        q = q.where(m.AuditEvent.client == client)
     return db.scalar(q) or 0
 
 

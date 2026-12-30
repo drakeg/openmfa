@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..config import get_settings
 from ..db import get_db
+from ..deps import RATE_WINDOW_MIN, recent_ip_failures
 from ..security import ct_equal, decrypt, lookup_hash, random_token
-from ..services import attempts, audit, authflow, emergency, providers, readiness
+from ..services import attempts, audit, authflow, directory, emergency, providers, readiness
 from ..services.otp import verify_any
 
 router = APIRouter(prefix="/api/radius", tags=["radius"])
@@ -31,6 +32,9 @@ PUSH_WORDS = {"1", "push", "p"}
 SMS_WORDS = {"2", "sms", "text", "s"}
 VOICE_WORDS = {"3", "voice", "call", "v"}
 MAX_ROUNDS = 5
+BAD_PASSWORD, BAD_CODE, UNKNOWN_USER, UNREACHABLE = "invalid first factor", "invalid security code", "unknown user", "directory unreachable"
+GUESSES = (BAD_PASSWORD, BAD_CODE, UNKNOWN_USER)  # what counts toward the limit per caller
+CALLER_LIMIT = "too many failed sign-ins from this caller"
 
 
 _BYTE_ESCAPE = re.compile(rb"\\(?:u00([89A-Fa-f][0-9A-Fa-f])|.)", re.DOTALL)
@@ -174,9 +178,25 @@ def prompt_for(user: m.User, policy: m.Policy) -> str:
     return ", ".join(parts) + ":"
 
 
+_WITH_PORT = re.compile(r"(\d+\.\d+\.\d+\.\d+):\d+|\[([0-9A-Fa-f:.]+)\](?::\d+)?")
+
+
+def clean_caller(raw: str) -> str:
+    """Calling-Station-Id as it is recorded and limited: an address is written in one way and without a port (a new port for every connection
+    would get around the limit), anything else, such as a MAC address, stays as it is. Fits the audit log's column."""
+    s = raw.replace("\0", "").strip()
+    if found := _WITH_PORT.fullmatch(s):
+        s = found[1] or found[2]
+    try:
+        ip = ipaddress.ip_address(s)
+        return str(getattr(ip, "ipv4_mapped", None) or ip)[:64]
+    except ValueError:
+        return s[:64]
+
+
 class Ctx:
     def __init__(self, ip: str, client_name: str, calling: str):
-        self.ip, self.client, self.calling = ip, client_name, calling
+        self.ip, self.client, self.calling = ip, client_name, clean_caller(calling)
 
     def kw(self) -> dict:
         return {"source_ip": self.calling or self.ip, "client": self.client, "actor_type": "radius", "actor": self.client or "radius"}
@@ -272,7 +292,7 @@ def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ct
     if ok:
         return finish(db, user, ctx, method, state_id=state.id if state else None)
     authflow.register_failure(db, user, policy, **ctx.kw())
-    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="invalid security code", **ctx.kw())
+    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail=BAD_CODE, **ctx.kw())
     again = bool(state) and not user.locked and next_round(db, state)
     db.commit()
     return challenge(state.id, "Invalid code. " + prompt_for(user, policy)) if again else reject("Invalid security code")
@@ -282,6 +302,18 @@ def new_state(db: Session, user: m.User, client: m.RadiusClient | None = None) -
     st = m.RadiusState(id=random_token(18), user_id=user.id, client_id=client.id if client else None, expires_at=m.utcnow() + timedelta(minutes=3))
     db.add(st)
     return st
+
+
+def enter_caller(db: Session, client: m.RadiusClient | None, ctx: Ctx) -> attempts.Slot:
+    """A slot for one guess by this caller of this device. Usernames that do not exist have no account to lock, and to OpenMFA every
+    request comes from the VPN, so the caller is all there is to limit. Raises attempts.LimitReached or attempts.Busy.
+
+    No limit without a caller: a device that leaves it out, or sends its own address, would shut out all of its users at once."""
+    limit = get_settings().radius_max_failures_per_caller
+    if limit <= 0 or not ctx.calling or ctx.calling in (clean_caller(ctx.ip), "0.0.0.0", "::") or (client and not client.limit_callers):
+        return attempts.Slot()
+    return attempts.enter(db, attempts.caller_key(ctx.client, ctx.calling),
+                          lambda: recent_ip_failures(db, ctx.calling, ("radius_auth",), only_details=GUESSES, client=ctx.client), limit)
 
 
 def authenticate(db: Session, body: dict) -> dict:
@@ -296,14 +328,30 @@ def authenticate(db: Session, body: dict) -> dict:
     client = find_client(db, ctx.client, ctx.ip)
     if client and not ctx.client:
         ctx.client = client.name
-    if not username:
+    if not username or len(username) > 150:  # longer than any we can have
         return reject()
 
-    # ---- continuing an Access-Challenge ----
+    st = None
     if state_raw:
         st = db.get(m.RadiusState, _decode_state(state_raw))
         if not st or st.expires_at < m.utcnow():
             return reject("Session expired, please try again")
+    if st and st.push_id:  # waits for the phone; the answer is not a guess
+        return check_attempt(db, username, password, st, client, ctx, attempts.Slot())
+    try:
+        caller = enter_caller(db, client, ctx)
+    except (attempts.LimitReached, attempts.Busy) as e:
+        full = isinstance(e, attempts.LimitReached)
+        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=CALLER_LIMIT if full else attempts.BUSY, **ctx.kw())
+        db.commit()
+        return reject(f"Too many failed sign-ins. Try again in {RATE_WINDOW_MIN} minutes." if full else "Too many sign-ins at once, please try again")
+    with caller:
+        return check_attempt(db, username, password, st, client, ctx, caller)
+
+
+def check_attempt(db: Session, username: str, password: str, st: m.RadiusState | None, client: m.RadiusClient | None, ctx: Ctx, caller: attempts.Slot) -> dict:
+    # ---- continuing an Access-Challenge ----
+    if st:
         user = db.get(m.User, st.user_id)
         if not user or user.username != username:
             return reject()
@@ -311,8 +359,8 @@ def authenticate(db: Session, body: dict) -> dict:
         if user.status != "active" or authflow.is_locked(user):
             return reject("Account locked")
         if st.push_id:  # waits for the phone; the answer is not a guess
-            return second_factor(db, user, policy, password, ctx, st, attempts.Slot())
-        return with_slot(db, user, policy, username, ctx, lambda slot: second_factor(db, user, policy, password, ctx, st, slot))
+            return second_factor(db, user, policy, password, ctx, st, caller)
+        return with_slot(db, user, policy, username, ctx, caller, lambda slot: second_factor(db, user, policy, password, ctx, st, slot))
 
     user = authflow.find_user(db, username)
     policy = authflow.resolve_policy(db, user, client)
@@ -320,14 +368,14 @@ def authenticate(db: Session, body: dict) -> dict:
     # ---- OTP-only mode: first factor validated elsewhere ----
     if policy.first_factor == "none":
         if not user:
-            audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="unknown user", **ctx.kw())
+            audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=UNKNOWN_USER, **ctx.kw())
             db.commit()
             return reject()
         if user.status != "active" or authflow.is_locked(user):
             audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="locked or disabled", **ctx.kw())
             db.commit()
             return reject("Account locked or disabled")
-        return with_slot(db, user, policy, username, ctx, lambda slot: second_factor(db, user, policy, password, ctx, None, slot))
+        return with_slot(db, user, policy, username, ctx, caller, lambda slot: second_factor(db, user, policy, password, ctx, None, slot))
 
     # ---- first factor ----
     if user and (user.status != "active" or authflow.is_locked(user)):
@@ -336,19 +384,21 @@ def authenticate(db: Session, body: dict) -> dict:
         return reject("Account locked or disabled")
 
     if user:
-        return with_slot(db, user, policy, username, ctx, lambda slot: password_and_code(db, user, policy, client, username, password, ctx, slot))
-    return password_and_code(db, None, policy, client, username, password, ctx, attempts.Slot())
+        return with_slot(db, user, policy, username, ctx, caller, lambda slot: password_and_code(db, user, policy, client, username, password, ctx, slot))
+    return password_and_code(db, None, policy, client, username, password, ctx, caller)
 
 
-def with_slot(db: Session, user: m.User, policy: m.Policy, username: str, ctx: Ctx, check: Callable[[attempts.Slot], dict]) -> dict:
-    """Run one guess while holding an attempt slot, so parallel guesses cannot pass the lockout threshold."""
+def with_slot(db: Session, user: m.User, policy: m.Policy, username: str, ctx: Ctx, caller: attempts.Slot,
+              check: Callable[[attempts.Slot], dict]) -> dict:
+    """Run one guess while holding an attempt slot, so parallel guesses cannot pass the lockout threshold. The check gets it together with
+    the caller's slot, and may release both early."""
     def refuse(detail: str, msg: str) -> dict:
         audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=detail, **ctx.kw())
         db.commit()
         return reject(msg)
 
     try:
-        slot = attempts.enter_user(db, user, policy)
+        slot = attempts.Stacked(caller, attempts.enter_user(db, user, policy))
     except attempts.Busy:
         return refuse(attempts.BUSY, "Too many sign-ins at once, please try again")
     with slot:
@@ -359,21 +409,27 @@ def with_slot(db: Session, user: m.User, policy: m.Policy, username: str, ctx: C
 
 def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client: m.RadiusClient | None, username: str, password: str, ctx: Ctx,
                       slot: attempts.Slot) -> dict:
+    directory.reset_unavailable()
     user, ok = authflow.check_first_factor(db, username, password)
+    unreachable = directory.last_unavailable()  # stays true only if no try got an answer
     appended_code = None
     if not ok and user and policy.radius_mode in ("append", "both"):
         for n in sorted({c.digits for c in authflow.active_creds(user, policy)} | {6}, reverse=True):
             if len(password) > n and password[-n:].isdigit():
+                directory.reset_unavailable()
                 _, ok2 = authflow.check_first_factor(db, username, password[:-n])
+                unreachable = unreachable and directory.last_unavailable()
                 if ok2:
                     ok, appended_code = True, password[-n:]
                     break
     if user:
         policy = authflow.resolve_policy(db, user, client)
     if not user or not ok:
-        if user:
+        # An outage of the directory is not a guess. Only for users we know: an unknown one may have been checked in another directory.
+        unreachable = unreachable and user is not None
+        if user and not unreachable:
             authflow.register_failure(db, user, policy, **ctx.kw())
-        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="invalid first factor", **ctx.kw())
+        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=UNREACHABLE if unreachable else BAD_PASSWORD, **ctx.kw())
         db.commit()
         return reject()
 
@@ -419,7 +475,7 @@ async def radius_accounting(request: Request, db: Session = Depends(get_db)):
     audit.record(
         db, "auth", "radius_accounting", result="info", actor_type="radius",
         username=_val(body, "User-Name"), client=_val(body, "FreeRADIUS-Client-Shortname"),
-        source_ip=_val(body, "Calling-Station-Id", "Framed-IP-Address"),
+        source_ip=clean_caller(_val(body, "Calling-Station-Id", "Framed-IP-Address")),
         detail=f"{_val(body, 'Acct-Status-Type')} session={_val(body, 'Acct-Session-Id')}",
     )
     db.commit()

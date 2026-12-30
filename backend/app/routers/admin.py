@@ -329,6 +329,8 @@ def _client_guard(db: Session, c: m.RadiusClient, data: dict, creating: bool):
         raise HTTPException(400, "Address must be an IP address or CIDR range") from e
     if creating and not c.secret_enc:
         raise HTTPException(400, "A shared secret is required")
+    if not isinstance(c.limit_callers, bool):
+        raise HTTPException(400, "limit_callers must be true or false")
 
 
 POLICY_FIELDS = ["name", "description", "is_default", "allowed_methods", "first_factor", "radius_mode", "auto_push", "push_number_match", "push_timeout",
@@ -348,7 +350,7 @@ def _group_guard(db: Session, g: m.Group, data: dict, creating: bool):
 
 
 crud("groups", m.Group, ["name", "description", "policy_id", "ldap_group_dn", "reply_attributes"], guard=_group_guard)
-crud("radius-clients", m.RadiusClient, ["name", "address", "nas_type", "description", "policy_id", "enabled", "created_at"],
+crud("radius-clients", m.RadiusClient, ["name", "address", "nas_type", "description", "policy_id", "enabled", "limit_callers", "created_at"],
      {"secret": "secret_enc"}, guard=_client_guard)
 LDAP_APP_FIELDS = ["name", "description", "enabled", "allowed_networks", "directory_id", "policy_id", "group_ids", "mfa_mode",
                    "service_account_dns", "require_tls", "allow_search", "allow_user_search", "search_base_dn",

@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     # Per user in 10 minutes, so nobody with a stolen password can flood a phone. 0 = no limit.
     max_push_prompts: int = 5  # push requests that were not approved
     max_codes_sent: int = 5  # codes sent by text message or voice call
+    # Wrong passwords and codes from one caller (Calling-Station-Id) of one RADIUS device in 10 minutes. 0 = no limit.
+    radius_max_failures_per_caller: int = 20
     # Allow OIDC back-channel logout to private-network (RFC 1918, ULA, CGNAT) and loopback addresses.
     # Link-local (incl. cloud metadata 169.254.169.254), multicast and unspecified addresses are always refused.
     backchannel_allow_private: bool = False

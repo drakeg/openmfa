@@ -381,9 +381,10 @@ function RadiusClients() {
           { key: "secret", label: "Shared secret", type: "password", hint: "Use a long random secret; enter the same one on the device." },
           { key: "nas_type", label: "Device type", type: "select", options: ["other", "cisco", "paloalto", "fortinet", "juniper", "citrix", "pfsense", "ubiquiti", "aruba", "meraki"].map((x) => ({ value: x, label: x })) },
           { key: "policy_id", label: "Policy for this client", type: "select", options: refs.policyOpts }, { key: "enabled", label: "Enabled", type: "bool" },
+          { key: "limit_callers", label: "Limit wrong guesses per caller", type: "bool", full: true, hint: "By the address the device sends for each user (Calling-Station-Id). Turn this off if the device sends the same one for everybody." },
           { key: "description", label: "Description", full: true },
         ]}
-        blank={{ name: "", address: "", secret: "", nas_type: "other", policy_id: null, enabled: true }}
+        blank={{ name: "", address: "", secret: "", nas_type: "other", policy_id: null, enabled: true, limit_callers: true }}
         editExtra={(v, set) => !v.id && <button className="btn sm" onClick={async () => set({ ...v, secret: (await api("/api/admin/radius-clients/generate-secret", { realm: "staff" })).secret })}>Generate a strong secret</button>}
         extraActions={(r) => <button className="btn sm" onClick={async () => { const s = await api(`/api/admin/radius-clients/${r.id}/reveal-secret`, { realm: "staff", method: "POST" }); await navigator.clipboard.writeText(s.secret).catch(() => {}); toast("Secret copied to clipboard"); }}>Copy secret</button>}
         columns={[

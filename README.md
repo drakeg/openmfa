@@ -83,7 +83,7 @@ VPN/NAS ──RADIUS PAP──▶ FreeRADIUS ──JSON (rlm_rest)──▶ Open
    ── code / "1" ──▶ … ──▶ push to phone, user taps Approve ──▶ Access-Accept
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md) · [docs/LDAP_PROXY.md](docs/LDAP_PROXY.md) · [docs/TESTING.md](docs/TESTING.md) · [docs/TEST_LAB.md](docs/TEST_LAB.md)
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FREERADIUS.md](docs/FREERADIUS.md) · [docs/OPERATIONS.md](docs/OPERATIONS.md) · [docs/LDAP_PROXY.md](docs/LDAP_PROXY.md) · [docs/TESTING.md](docs/TESTING.md) · [docs/TEST_LAB.md](docs/TEST_LAB.md) · [docs/PILOT.md](docs/PILOT.md)
 
 ## Development
 

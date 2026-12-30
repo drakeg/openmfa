@@ -1,5 +1,12 @@
 # Releases
 
+## Unreleased — Sprint 12
+- **Limit per RADIUS caller**: 20 wrong passwords or codes in 10 minutes from one caller of a VPN, also for usernames that do not exist. **On for the devices you have.** If a device may send the same Calling-Station-Id for all users, upgrade with `OPENMFA_RADIUS_MAX_FAILURES_PER_CALLER=0`, look at the source addresses in the audit log, turn off **Limit wrong guesses per caller** for that device, then remove the setting
+- The go-live check tells which devices send no caller address, or the same one for everybody
+- `python -m app.cli pilot` and [docs/PILOT.md](docs/PILOT.md) for the first live pilot
+- A directory that cannot be reached no longer counts as a wrong password over RADIUS, so an outage does not lock accounts
+- Database migration 0013 (applied at startup)
+
 ## Unreleased — Sprint 11
 - **Nested groups**: a directory can also count groups inside groups and Active Directory's primary group, for the required group and for groups with an LDAP group DN. On for new directories. **Off for the ones you have**: turn it on under Directories after a look at who is in those groups
 - **Go-live check** in the admin console, and as `python -m app.cli check`: what is unsafe or unfinished
