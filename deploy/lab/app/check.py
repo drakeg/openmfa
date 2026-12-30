@@ -326,13 +326,11 @@ def main() -> int:
 
     @check("VPN: too many guesses at made-up usernames shut out that caller, and only that one")
     def _():
-        t = Totp("chk-radius")
         bad, good = (f"2001:db8:{os.urandom(2).hex()}::{n}" for n in (1, 2))
         for i in range(20):
             refused(lablib.radius(f"chk-ghost{i}", "wrong", caller=bad), "Authentication failed")
-        refused(lablib.radius("chk-radius", PW + t.code(), caller=bad), "Too many failed sign-ins")
-        r = lablib.radius("chk-radius", PW + t.code(), caller=good)
-        assert r.accepted, f"another caller: {r.result} {r.message}"
+        refused(lablib.radius("chk-radius", PW, caller=bad), "Too many failed sign-ins")  # the right password
+        expect(lablib.radius("chk-radius", PW, caller=good).result, "Access-Challenge", "another caller")
 
     @check("Audit log has the sign-ins")
     def _():
