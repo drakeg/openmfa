@@ -19,9 +19,14 @@ server openmfa {
 			&FreeRADIUS-Client-IP-Address := "%{Packet-Src-IP-Address}"
 			&Tmp-String-9 := "$ENV{OPENMFA_RADIUS_API_KEY}"
 		}
-		# An empty answer to a challenge (number-matching push: "press Enter") may arrive without a password
-		if (!&User-Password && !&State) {
-			reject
+		# rlm_rest refuses requests without a User-Password, so give those a placeholder, and a mark that tells OpenMFA to ignore it.
+		# With a State it is an empty answer to a challenge (number-matching push: "press Enter"). Without one the device does not use PAP
+		# (but CHAP, MS-CHAPv2 or EAP): OpenMFA refuses and says why in the audit log.
+		if (!&User-Password) {
+			update request {
+				&Tmp-String-8 := "no-password"
+				&User-Password := "none"
+			}
 		}
 		update control {
 			&Auth-Type := openmfa

@@ -208,3 +208,23 @@ Limitations
 - People behind one address share the limit
 - A device that sends no caller address has no limit for made-up usernames
 - An IPv6 caller is limited by its full address, not by its network
+
+## Sprint 13 — VPN pilot page, and what the device does (2027-01-01)
+
+Delivered
+- ✅ Every RADIUS request is recorded for 7 days (time, duration, answer, reason; no passwords or codes)
+- ✅ Findings for each VPN: not PAP, gives up during a push, repeats requests, cannot show a challenge, changes the State, late answers, errors, slow directory. They go away when a later sign-in shows that it is fixed
+- ✅ Admin → VPN pilot: steps, what to change, sign-ins with their requests, report download. The same in `cli pilot` and `lab.sh pilot`
+- ✅ Three more steps of docs/PILOT.md are recognized: used code, push denied, push without an answer
+
+Fixed on the way
+- ✅ Number matching over RADIUS: an empty answer without a password attribute was refused by rlm_rest
+- ✅ The FreeRADIUS test did not notice, because radclient prints "Expected Access-Accept" when it gets a refusal. It now looks at the packet received, and runs FreeRADIUS with threads like the container does
+- ✅ Devices that do not use PAP were refused without an entry in the audit log
+
+Not done
+- Fixes from the live pilot (backlog 21): its results are not in yet
+
+Limitations
+- Findings are conclusions from timing and attributes. "Gives up too early" can also be a user who tried again
+- A device that gives up silently, without asking again, shows only as a sign-in that OpenMFA accepted

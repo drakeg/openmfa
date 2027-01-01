@@ -87,7 +87,7 @@ Add it in `/admin` → **Directories** next to the lab's, with a read-only servi
 | `lab.sh up` | Build and start. Run it again after changing the code or `deploy/lab/.env` |
 | `lab.sh check` | Automatic check |
 | `lab.sh backup`, `lab.sh restore FILE` | The backup and restore commands of a real installation, on the lab |
-| `lab.sh pilot` | Which steps of the [pilot](PILOT.md) each VPN has been through |
+| `lab.sh pilot` | How the [pilot](PILOT.md) goes for each VPN: steps, what to change on it, failed sign-ins |
 | `lab.sh status`, `lab.sh logs [name]` | Containers and logs |
 | `lab.sh down` | Stop, keep the data |
 | `lab.sh reset` | Stop and delete the data, for a new first run |

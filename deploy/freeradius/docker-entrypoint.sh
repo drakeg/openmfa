@@ -30,8 +30,13 @@ apply_if_changed() {
 
 # Devices FreeRADIUS ignores because no client is registered for them: collected from its log, reported to the admin console
 UNKNOWN=/tmp/unknown-clients
+# Devices that send a request again while the first one is still being answered: their timeout is too short. One line for each request.
+REPEATS=/tmp/repeats
 watch_log() { # passes the log on and writes each new address to $UNKNOWN, at most 50 until the next report
-  mawk -W interactive -v F="$UNKNOWN" '
+  mawk -W interactive -v F="$UNKNOWN" -v R="$REPEATS" '
+    /Ignoring duplicate packet from client [A-Za-z0-9_-]+ port .* due to unfinished request/ && match($0, /from client [A-Za-z0-9_-]+ port/) {
+      print substr($0, RSTART + 12, RLENGTH - 17) >> R; close(R)
+    }
     /Ignoring request to (auth|acct)/ && match($0, /from unknown client [0-9a-fA-F:.]+ port/) {
       ip = substr($0, RSTART + 20, RLENGTH - 25)
       if ((getline line < F) < 0) { n = 0; split("", seen) }
@@ -47,6 +52,13 @@ report_unknown() {
     curl -fsS --max-time 10 -o /dev/null -H "X-API-Key: $OPENMFA_RADIUS_API_KEY" -H "Content-Type: application/json" \
       --data-binary @- "$OPENMFA_API_URL/api/radius/unknown-clients" || echo "[sync] could not report unknown devices"
 }
+report_repeats() {
+  [ -s "$REPEATS" ] || return 0
+  mv "$REPEATS" "$REPEATS.send"
+  printf '{"clients":{%s}}' "$(sort "$REPEATS.send" | uniq -c | awk '{printf "%s\"%s\":%d", s, $2, $1; s=","}')" |
+    curl -fsS --max-time 10 -o /dev/null -H "X-API-Key: $OPENMFA_RADIUS_API_KEY" -H "Content-Type: application/json" \
+      --data-binary @- "$OPENMFA_API_URL/api/radius/repeats" || echo "[sync] could not report repeated requests"
+}
 
 # Log to the container's output, so "docker compose logs freeradius" shows refused and unknown clients
 start() { freeradius -f -l stdout $EXTRA > >(watch_log) 2>&1 & PID=$!; echo "[radius] started pid $PID"; }
@@ -60,5 +72,6 @@ while true; do
   sleep "$INTERVAL" & wait $!
   if ! kill -0 "$PID" 2>/dev/null; then echo "[radius] exited, restarting"; start; continue; fi
   report_unknown
+  report_repeats
   if apply_if_changed; then kill "$PID"; wait "$PID" 2>/dev/null; start; fi
 done

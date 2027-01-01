@@ -572,7 +572,7 @@ def test_staff_disabled_during_the_check_is_refused(client, staff, monkeypatch):
 
 # ---------------- migration ----------------
 
-HEAD = "0013"
+HEAD = "0014"
 
 
 def test_migration_0011(tmp_path):

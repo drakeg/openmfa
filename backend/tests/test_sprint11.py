@@ -395,7 +395,7 @@ def test_migration_0012(tmp_path):
     _alembic(db, "downgrade", "0011")
     assert "unknown_radius_clients" not in _tables(db)
     _alembic(db, "upgrade", "head")
-    assert _version(db) == "0013"
+    assert _version(db) == "0014"
 
 
 def test_slot_keys_match_the_portal(client):

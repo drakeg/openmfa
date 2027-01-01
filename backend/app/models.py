@@ -227,6 +227,26 @@ class UnknownRadiusClient(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class RadiusExchange(Base):
+    """One request from a RADIUS device and the answer it got, for the pilot report. Never a password or a code. Kept for a few days."""
+
+    __tablename__ = "radius_exchanges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    ms: Mapped[int] = mapped_column(Integer, default=0)  # how long the device waited for the answer
+    client: Mapped[str] = mapped_column(String(100), default="", index=True)  # shortname, as in the audit log
+    username: Mapped[str] = mapped_column(String(150), default="")
+    caller: Mapped[str] = mapped_column(String(64), default="")
+    password_kind: Mapped[str] = mapped_column(String(20), default="")  # PAP, MS-CHAPv2, ...
+    continues: Mapped[bool] = mapped_column(Boolean, default=False)  # answers a challenge (the request had a State)
+    flow: Mapped[str] = mapped_column(String(64), default="", index=True)  # hash of the State, the same for all rounds of one sign-in
+    waited: Mapped[bool] = mapped_column(Boolean, default=False)  # for a push approval
+    answer: Mapped[str] = mapped_column(String(20), default="")  # accept | challenge | reject | error | repeat
+    method: Mapped[str] = mapped_column(String(20), default="")
+    reason: Mapped[str] = mapped_column(String(300), default="")
+    message: Mapped[str] = mapped_column(String(300), default="")  # what the user was shown
+
+
 class LdapApp(Base):
     """An application that signs users in with an LDAP simple bind through the OpenMFA LDAP proxy."""
     __tablename__ = "ldap_apps"

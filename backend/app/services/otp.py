@@ -70,6 +70,14 @@ def verify_oath(cred: m.Credential, code: str, commit: bool = True) -> bool:
     return False
 
 
+def already_used(user: m.User, code: str, allowed: list[str]) -> bool:
+    """Is this the authenticator code that signed this user in last? It is refused either way; this only tells what to write in the log."""
+    code = (code or "").strip()
+    return any(ct_equal(_totp(c).generate_otp(c.counter), code) for c in user.credentials
+               if c.status == "active" and c.type in allowed and c.type in (m.CRED_TOTP, m.CRED_HARDWARE) and c.period > 0 and c.counter > 0
+               and len(code) == c.digits and code.isascii() and code.isdigit() and abs(current_step(c) + c.drift - c.counter) <= 2 * TOTP_WINDOW)
+
+
 def resync(cred: m.Credential, code1: str, code2: str) -> bool:
     """Synchronize a hardware token with two consecutive codes."""
     if cred.period > 0:

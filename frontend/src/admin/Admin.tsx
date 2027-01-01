@@ -11,12 +11,14 @@ import { Badge, BulkBar, CheckAll, CheckOne, Empty, Err, Field, Icon, Modal, Ske
 import { EditModal, FormFields, Spec } from "./Form";
 import LdapApps from "./LdapApps";
 import GoLive from "./GoLive";
+import Pilot from "./Pilot";
 import UnknownDevices from "./UnknownDevices";
 import SsoApps from "./SsoApps";
 
 const NAV: NavItem[] = [
   { to: "/admin", label: "Dashboard", icon: "chart", section: "Overview" },
   { to: "/admin/go-live", label: "Go-live check", icon: "check", section: "Overview" },
+  { to: "/admin/pilot", label: "VPN pilot", icon: "server", section: "Overview" },
   { to: "/admin/users", label: "Users", icon: "users", section: "Identity" },
   { to: "/admin/groups", label: "Groups", icon: "layers", section: "Identity" },
   { to: "/admin/directories", label: "Directories", icon: "folder", section: "Identity" },
@@ -43,6 +45,7 @@ export default function Admin() {
             <Routes>
               <Route index element={<Dashboard />} />
               <Route path="go-live" element={<GoLive />} />
+              <Route path="pilot" element={<Pilot />} />
               <Route path="users" element={<Users />} />
               <Route path="users/:id" element={<AdminUser />} />
               <Route path="groups" element={<Groups />} />

@@ -276,6 +276,9 @@ def test_pilot_report(client, device, monkeypatch, capsys):
     event(db, "203.0.113.1", result="failure", detail=radius.BAD_PASSWORD)
     assert not readiness.pilot(db)[0]["complete"]
     event(db, "203.0.113.1", result="failure", detail=radius.BAD_CODE)
+    for why in (radius.USED_CODE, "push denied", "push expired"):
+        assert not readiness.pilot(db)[0]["complete"]
+        event(db, "203.0.113.1", result="failure", detail=why)
     d = readiness.pilot(db)[0]
     assert d["complete"] and {s["step"]: s["done"] for s in d["steps"]}["Accounting received"] is False
 
@@ -304,4 +307,4 @@ def test_migration_0013(tmp_path):
     _alembic(db, "downgrade", "0012")
     assert _version(db) == "0012"
     _alembic(db, "upgrade", "head")
-    assert _version(db) == "0013"
+    assert _version(db) == "0014"
