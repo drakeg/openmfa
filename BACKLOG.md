@@ -5,11 +5,12 @@ Priority order. P1 = needed before a paying customer; P2 = parity / differentiat
 | # | Item | Priority | Notes |
 |---|---|---|---|
 | 19 | Test against Microsoft Active Directory | P2 | OpenLDAP and Samba (AD-compatible) are covered in CI, with nested groups. Still open: a Windows domain controller, groups in other domains of a forest |
-| 21 | First live pilot: a real VPN device with the lab on Linux, push on a real phone over HTTPS | P1 | Ready to run: docs/PILOT.md, and `python -m app.cli pilot` shows which steps are done. Needs the hardware |
+| 21 | First live pilot: a real VPN device with the lab on Linux, push on a real phone over HTTPS | P1 | Ready to run: docs/PILOT.md. Admin → VPN pilot shows the steps, what to change on the device and the failed sign-ins. Needs the hardware, or the report of a pilot that was run |
 | 15 | Windows logon credential provider | P3 | |
 | 16 | Native mobile apps | P3 | PWA today |
 | 17 | Multi-tenant (MSP) mode | P3 | Strong SMB/MSP sales angle |
 
+Done in Sprint 13: VPN pilot page and report with findings, empty answers to number matching over RADIUS.
 Done in Sprint 12: limit on guesses over RADIUS per caller (22), pilot guide and report.
 Done in Sprint 11: nested directory groups, per-address limit shared by several LDAP proxies (20), go-live check, unknown RADIUS devices, backup and restore, server commands.
 Done in Sprint 10: test lab, first-run administrator setup, HTTP message gateway, directory group mapping.

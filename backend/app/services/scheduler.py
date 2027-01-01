@@ -11,7 +11,7 @@ from sqlalchemy import delete, or_, select, text
 
 from .. import models as m
 from ..db import SessionLocal, engine
-from . import audit, backchannel, directory
+from . import audit, backchannel, directory, radius_trace
 
 log = logging.getLogger("openmfa.scheduler")
 TICK_SECONDS = 60
@@ -37,6 +37,7 @@ def cleanup(db) -> dict:
         "oidc_logout_deliveries": db.execute(delete(m.OidcLogoutDelivery).where(
             m.OidcLogoutDelivery.status.in_(("delivered", "failed")), m.OidcLogoutDelivery.finished_at < now - timedelta(days=7))).rowcount,
         "unknown_radius_clients": db.execute(delete(m.UnknownRadiusClient).where(m.UnknownRadiusClient.last_seen_at < now - timedelta(days=7))).rowcount,
+        "radius_exchanges": radius_trace.cleanup(db),
         "saml_logout_flows": db.execute(delete(m.SamlLogoutFlow).where(m.SamlLogoutFlow.expires_at < now - timedelta(days=1))).rowcount,
     }
     return res

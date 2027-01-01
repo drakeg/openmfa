@@ -20,7 +20,7 @@ They use a scratch SQLite database and need no network, except for loopback sock
 - `tests/test_ldap_ber.py` covers the wire format and DN helpers; `tests/test_ldap_admin.py` the admin API.
 - `tests/test_backchannel_tls.py` delivers OIDC back-channel logout over real TLS to a loopback HTTPS server, with and without a trusted CA.
 - `tests/test_migration_0010.py` runs the Alembic upgrade, downgrade and re-upgrade in a subprocess.
-- `tests/test_sprint11.py` covers nested groups, unknown RADIUS devices, the go-live rules and the server commands; `tests/test_sprint12.py` the limit per RADIUS caller and the pilot report.
+- `tests/test_sprint11.py` covers nested groups, unknown RADIUS devices, the go-live rules and the server commands; `tests/test_sprint12.py` the limit per RADIUS caller and the pilot report; `tests/test_sprint13.py` the recorded RADIUS requests and what the report concludes from them.
 
 There is no test against Microsoft's Active Directory; the test lab uses Samba as a compatible domain controller. The fake directory implements only what the proxy sends (bind, search with filters and paging).
 
@@ -48,6 +48,7 @@ Every scenario runs four times: light and dark at 1280 px, and light and dark at
 | `saml-encryption.spec.ts` | SAML encrypted assertions: admin form behaviour, certificate errors, metadata import, an encrypted sign-in and the fail-closed page |
 | `oidc-backchannel.spec.ts` | Back-channel logout URI form and errors, audit of delivered and failed notices, disabling an app |
 | `go-live.spec.ts` | Go-live check, adding or dismissing an unknown device, the nested groups option, the limit per RADIUS caller |
+| `pilot.spec.ts` | VPN pilot page: steps, what to change, sign-ins with details, report download |
 | `portal-apps.spec.ts` | Portal Connected apps: list, sign out of all apps, disconnect |
 | `ldap-apps.spec.ts` | LDAP apps admin page: status card, create, validation, TLS warning, delete |
 

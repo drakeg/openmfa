@@ -4,7 +4,7 @@ import io
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +17,7 @@ from ..deps import client_ip, staff_user
 from ..ldap_proxy import service as ldap_service
 from ..ldap_proxy.protocol import normalize_bind_name, normalize_dn
 from ..security import decrypt, encrypt, hash_password, lookup_hash, random_token
-from ..services import audit, backchannel, directory, emergency, providers, pskc, readiness, settings_store, syslog
+from ..services import audit, backchannel, directory, emergency, providers, pskc, radius_trace, readiness, settings_store, syslog
 from ..services import credentials as cs
 from ..services.otp import DIGESTS, normalize_secret
 from .helpdesk import send_invite, user_summary
@@ -447,6 +447,24 @@ crud("directories", m.Directory, ["name", "kind", "url", "start_tls", "verify_tl
 def go_live_check(db: Session = Depends(get_db), s=Depends(reader)):
     """What still has to be done before real users depend on this installation."""
     return readiness.report(db)
+
+
+@router.get("/pilot")
+def pilot(db: Session = Depends(get_db), s=Depends(reader)):
+    """For each VPN: pilot steps seen, and settings of the device that look wrong."""
+    return readiness.pilot(db)
+
+
+@router.get("/pilot/report.txt")
+def pilot_report(db: Session = Depends(get_db), s=Depends(reader)):
+    text = f"OpenMFA pilot report, {m.utcnow():%Y-%m-%d %H:%M} UTC\n\n{radius_trace.as_text(db, readiness.pilot(db), 50)}"
+    return Response(text, media_type="text/plain; charset=utf-8", headers={"Content-Disposition": "attachment; filename=openmfa-pilot.txt"})
+
+
+@router.get("/pilot/{client_id}/sign-ins")
+def pilot_sign_ins(client_id: int, problems: bool = False, db: Session = Depends(get_db), s=Depends(reader)):
+    c = db.get(m.RadiusClient, client_id) or _404()
+    return radius_trace.sign_ins(db, readiness.shortname(c.name), 50, problems)
 
 
 @router.get("/radius-clients/unknown")

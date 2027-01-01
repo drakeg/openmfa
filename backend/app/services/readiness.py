@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from ..config import get_settings
 from ..security import decrypt
-from . import audit, authflow, emergency, settings_store
+from . import audit, authflow, emergency, radius_trace, settings_store
 
 log = logging.getLogger("openmfa.readiness")
 
@@ -176,12 +176,17 @@ def pilot(db: Session) -> list[dict]:
             ("Signed in with a push approval", last("radius_auth", good, m.AuditEvent.method == "push"), True),
             ("Wrong password refused", last("radius_auth", bad, m.AuditEvent.detail == "invalid first factor"), True),
             ("Wrong code refused", last("radius_auth", bad, m.AuditEvent.detail == "invalid security code"), True),
+            ("Used code refused the second time", last("radius_auth", bad, m.AuditEvent.detail == "security code already used"), True),
+            ("Push denied on the phone", last("radius_auth", bad, m.AuditEvent.detail == "push denied"), True),
+            ("Push without an answer refused", last("radius_auth", bad, m.AuditEvent.detail == "push expired"), True),
             ("Accounting received", last("radius_accounting"), False),
         ]
         rows = [{"step": s, "done": bool(at), "required": need, "detail": _ago(at) if at else ""} for s, at, need in steps]
         said = {"own": "", "none": "not sent", "shared": "the same for all users", "": ""}[sends]
         rows.append({"step": "Caller's address received", "done": sends == "own", "required": False, "detail": said})
-        out.append({"device": c.name, "address": c.address, "steps": rows, "complete": all(r["done"] for r in rows if r["required"])})
+        found = radius_trace.findings(db, shortname(c.name))
+        out.append({"id": c.id, "device": c.name, "shortname": shortname(c.name), "address": c.address, "description": c.description, "steps": rows,
+                    "findings": found, "complete": all(r["done"] for r in rows if r["required"]) and not any(f["status"] == "fail" for f in found)})
     return out
 
 

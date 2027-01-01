@@ -23,8 +23,8 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import RATE_WINDOW_MIN, recent_ip_failures
 from ..security import ct_equal, decrypt, lookup_hash, random_token
-from ..services import attempts, audit, authflow, directory, emergency, providers, readiness
-from ..services.otp import verify_any
+from ..services import attempts, audit, authflow, directory, emergency, providers, radius_trace, readiness
+from ..services.otp import already_used, verify_any
 
 router = APIRouter(prefix="/api/radius", tags=["radius"])
 
@@ -33,7 +33,8 @@ SMS_WORDS = {"2", "sms", "text", "s"}
 VOICE_WORDS = {"3", "voice", "call", "v"}
 MAX_ROUNDS = 5
 BAD_PASSWORD, BAD_CODE, UNKNOWN_USER, UNREACHABLE = "invalid first factor", "invalid security code", "unknown user", "directory unreachable"
-GUESSES = (BAD_PASSWORD, BAD_CODE, UNKNOWN_USER)  # what counts toward the limit per caller
+USED_CODE = "security code already used"
+GUESSES = (BAD_PASSWORD, BAD_CODE, USED_CODE, UNKNOWN_USER)  # what counts toward the limit per caller
 CALLER_LIMIT = "too many failed sign-ins from this caller"
 
 
@@ -195,11 +196,18 @@ def clean_caller(raw: str) -> str:
 
 
 class Ctx:
-    def __init__(self, ip: str, client_name: str, calling: str):
+    def __init__(self, ip: str, client_name: str, calling: str, trace: radius_trace.Trace | None = None):
         self.ip, self.client, self.calling = ip, client_name, clean_caller(calling)
+        self.trace = trace or radius_trace.Trace()
 
     def kw(self) -> dict:
         return {"source_ip": self.calling or self.ip, "client": self.client, "actor_type": "radius", "actor": self.client or "radius"}
+
+
+def note(db: Session, ctx: Ctx, *, result: str = "success", username: str = "", method: str = "", detail: str = "") -> None:
+    """Record a sign-in event in the audit log, and its reason in the trace of this request."""
+    ctx.trace.method, ctx.trace.reason = method, detail
+    audit.record(db, "auth", "radius_auth", result=result, username=username, method=method, detail=detail, **ctx.kw())
 
 
 def push_ctx(ctx: Ctx) -> dict:
@@ -211,23 +219,24 @@ def finish(db: Session, user: m.User, ctx: Ctx, method: str, msg: str = "", deta
     if state_id:
         db.execute(delete(m.RadiusState).where(m.RadiusState.id == state_id).execution_options(synchronize_session=False))  # signs in once
     if not authflow.claim_success(db, user):
-        audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method=method, detail="locked or disabled", **ctx.kw())
+        note(db, ctx, result="failure", username=user.username, method=method, detail="locked or disabled")
         db.commit()
         return reject("Account locked or disabled")
-    audit.record(db, "auth", "radius_auth", username=user.username, method=method, detail=detail, **ctx.kw())
+    note(db, ctx, username=user.username, method=method, detail=detail)
     db.commit()
     return accept_for(user, msg)
 
 
 def finish_push(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, push_id: str, timeout: int, slot: attempts.Slot, state_id: str | None) -> dict:
     slot.release()  # nothing left to guess, and waiting for a person must not hold up other sign-ins
+    ctx.trace.waited = True
     status = authflow.wait_push(push_id, max(1, timeout))
     db.expire_all()
     if status == "approved":
         return finish(db, user, ctx, "push", "Push approved", state_id=state_id)
     if status != "consumed":  # approved, but already used by another request: refused, not a failed attempt
         authflow.register_failure(db, user, policy, **ctx.kw())
-    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method="push", detail=f"push {status}", **ctx.kw())
+    note(db, ctx, result="failure", username=user.username, method="push", detail=f"push {status}")
     db.commit()
     return reject("Push was denied or timed out")
 
@@ -240,7 +249,7 @@ def next_round(db: Session, state: m.RadiusState) -> bool:
 
 def cannot_send(db: Session, user: m.User, policy: m.Policy, ctx: Ctx, state: m.RadiusState | None, method: str, detail: str, msg: str) -> dict:
     """A push or code was not sent. Offer the other methods if this NAS can show a challenge; never a failed attempt."""
-    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, method=method, detail=detail, **ctx.kw())
+    note(db, ctx, result="failure", username=user.username, method=method, detail=detail)
     if policy.radius_mode == "append" and not state:
         db.commit()
         return reject(msg)
@@ -291,8 +300,9 @@ def second_factor(db: Session, user: m.User, policy: m.Policy, response: str, ct
     ok, method, _ = verify_any(db, user, response, policy.allowed_methods)
     if ok:
         return finish(db, user, ctx, method, state_id=state.id if state else None)
+    reused = already_used(user, response, policy.allowed_methods)
     authflow.register_failure(db, user, policy, **ctx.kw())
-    audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail=BAD_CODE, **ctx.kw())
+    note(db, ctx, result="failure", username=user.username, detail=USED_CODE if reused else BAD_CODE)
     again = bool(state) and not user.locked and next_round(db, state)
     db.commit()
     return challenge(state.id, "Invalid code. " + prompt_for(user, policy)) if again else reject("Invalid security code")
@@ -316,25 +326,34 @@ def enter_caller(db: Session, client: m.RadiusClient | None, ctx: Ctx) -> attemp
                           lambda: recent_ip_failures(db, ctx.calling, ("radius_auth",), only_details=GUESSES, client=ctx.client), limit)
 
 
-def authenticate(db: Session, body: dict) -> dict:
+def authenticate(db: Session, body: dict, trace: radius_trace.Trace | None = None) -> dict:
     username = _val(body, "User-Name", "username").strip()
-    password = _val(body, "User-Password", "password")
+    password = "" if radius_trace.NO_PASSWORD in body else _val(body, "User-Password", "password")
     state_raw = _val(body, "State", "state")
     ctx = Ctx(
         ip=_val(body, "FreeRADIUS-Client-IP-Address", "NAS-IP-Address", "client_ip"),
         client_name=_val(body, "FreeRADIUS-Client-Shortname", "client"),
         calling=_val(body, "Calling-Station-Id", "calling_station"),
+        trace=trace,
     )
     client = find_client(db, ctx.client, ctx.ip)
     if client and not ctx.client:
         ctx.client = client.name
+    ctx.trace.client, ctx.trace.username, ctx.trace.caller = ctx.client, username, ctx.calling
     if not username or len(username) > 150:  # longer than any we can have
+        ctx.trace.reason = "username missing or too long"
+        return reject()
+    if not state_raw and (kind := radius_trace.password_kind(body)) != radius_trace.PAP:
+        # MS-CHAPv2 and the like send a proof instead of the password, and no code can be checked with it. Nothing was guessed.
+        note(db, ctx, result="failure", username=username, detail=f"no readable password ({kind}): the device must use PAP")
+        db.commit()
         return reject()
 
     st = None
     if state_raw:
         st = db.get(m.RadiusState, _decode_state(state_raw))
         if not st or st.expires_at < m.utcnow():
+            ctx.trace.reason = radius_trace.EXPIRED
             return reject("Session expired, please try again")
     if st and st.push_id:  # waits for the phone; the answer is not a guess
         return check_attempt(db, username, password, st, client, ctx, attempts.Slot())
@@ -342,7 +361,7 @@ def authenticate(db: Session, body: dict) -> dict:
         caller = enter_caller(db, client, ctx)
     except (attempts.LimitReached, attempts.Busy) as e:
         full = isinstance(e, attempts.LimitReached)
-        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=CALLER_LIMIT if full else attempts.BUSY, **ctx.kw())
+        note(db, ctx, result="failure", username=username, detail=CALLER_LIMIT if full else attempts.BUSY)
         db.commit()
         return reject(f"Too many failed sign-ins. Try again in {RATE_WINDOW_MIN} minutes." if full else "Too many sign-ins at once, please try again")
     with caller:
@@ -368,18 +387,18 @@ def check_attempt(db: Session, username: str, password: str, st: m.RadiusState |
     # ---- OTP-only mode: first factor validated elsewhere ----
     if policy.first_factor == "none":
         if not user:
-            audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=UNKNOWN_USER, **ctx.kw())
+            note(db, ctx, result="failure", username=username, detail=UNKNOWN_USER)
             db.commit()
             return reject()
         if user.status != "active" or authflow.is_locked(user):
-            audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="locked or disabled", **ctx.kw())
+            note(db, ctx, result="failure", username=username, detail="locked or disabled")
             db.commit()
             return reject("Account locked or disabled")
         return with_slot(db, user, policy, username, ctx, caller, lambda slot: second_factor(db, user, policy, password, ctx, None, slot))
 
     # ---- first factor ----
     if user and (user.status != "active" or authflow.is_locked(user)):
-        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail="locked or disabled", **ctx.kw())
+        note(db, ctx, result="failure", username=username, detail="locked or disabled")
         db.commit()
         return reject("Account locked or disabled")
 
@@ -393,7 +412,7 @@ def with_slot(db: Session, user: m.User, policy: m.Policy, username: str, ctx: C
     """Run one guess while holding an attempt slot, so parallel guesses cannot pass the lockout threshold. The check gets it together with
     the caller's slot, and may release both early."""
     def refuse(detail: str, msg: str) -> dict:
-        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=detail, **ctx.kw())
+        note(db, ctx, result="failure", username=username, detail=detail)
         db.commit()
         return reject(msg)
 
@@ -429,7 +448,7 @@ def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client
         unreachable = unreachable and user is not None
         if user and not unreachable:
             authflow.register_failure(db, user, policy, **ctx.kw())
-        audit.record(db, "auth", "radius_auth", result="failure", username=username, detail=UNREACHABLE if unreachable else BAD_PASSWORD, **ctx.kw())
+        note(db, ctx, result="failure", username=username, detail=UNREACHABLE if unreachable else BAD_PASSWORD)
         db.commit()
         return reject()
 
@@ -441,7 +460,7 @@ def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client
     if not authflow.has_usable_credential(user, policy, radius=True):
         if authflow.grace_allows(policy):
             return finish(db, user, ctx, "grace", "Please enroll a sign-in method in the self-service portal", "no credential; allowed by policy")
-        audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="no credential enrolled", **ctx.kw())
+        note(db, ctx, result="failure", username=user.username, detail="no credential enrolled")
         db.commit()
         return reject("No sign-in method enrolled. Contact the help desk.")
 
@@ -451,7 +470,7 @@ def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client
         if policy.auto_push and authflow.active_creds(user, policy, [m.CRED_PUSH]):
             return second_factor(db, user, policy, "push", ctx, None, slot)
         authflow.register_failure(db, user, policy, **ctx.kw())
-        audit.record(db, "auth", "radius_auth", result="failure", username=user.username, detail="security code missing", **ctx.kw())
+        note(db, ctx, result="failure", username=user.username, detail="security code missing")
         db.commit()
         return reject("Append your security code to your password")
     if policy.auto_push and authflow.active_creds(user, policy, [m.CRED_PUSH]):
@@ -461,12 +480,25 @@ def password_and_code(db: Session, user: m.User | None, policy: m.Policy, client
     return challenge(st.id, prompt_for(user, policy))
 
 
+def traced(db: Session, body: dict) -> dict:
+    """authenticate(), remembered for the pilot report. What is recorded never changes the answer."""
+    trace = radius_trace.Trace(body)
+    try:
+        answer = authenticate(db, body, trace)
+    except Exception:
+        db.rollback()
+        trace.save(db, None)
+        raise
+    trace.save(db, answer)
+    return answer
+
+
 @router.post("/authenticate", dependencies=[Depends(require_radius_key)])
 async def radius_authenticate(request: Request, db: Session = Depends(get_db)):
     body = await json_body(request)
     from starlette.concurrency import run_in_threadpool
 
-    return await run_in_threadpool(authenticate, db, body)
+    return await run_in_threadpool(traced, db, body)
 
 
 @router.post("/accounting", dependencies=[Depends(require_radius_key)])
@@ -502,3 +534,13 @@ class UnknownClientsIn(BaseModel):
 def unknown_clients(body: UnknownClientsIn, db: Session = Depends(get_db)):
     """Addresses FreeRADIUS ignored since the last report, because no client is registered for them. Sent by the container's sync loop."""
     return {"recorded": readiness.record_unknown(db, body.addresses)}
+
+
+class RepeatsIn(BaseModel):
+    clients: dict[str, int]
+
+
+@router.post("/repeats", dependencies=[Depends(require_radius_key)])
+def repeats(body: RepeatsIn, db: Session = Depends(get_db)):
+    """Devices that sent a request again while OpenMFA was still working on it: FreeRADIUS drops those, so only its log has them."""
+    return {"recorded": radius_trace.record_repeats(db, body.clients)}

@@ -12,7 +12,7 @@ One real VPN device, two or three people, real phones, about an hour. Everything
 
 ## Set up
 
-1. **Admin → RADIUS clients → Add**: the device's address and a generated secret.
+1. **Admin → RADIUS clients → Add**: the device's address and a generated secret. Put the model and firmware in the description: it goes into the report.
 2. On the device: RADIUS server = the OpenMFA server, port 1812, accounting 1813, **PAP**, timeout **60 seconds**, 1 retry. If it can choose what to send, turn on **Calling-Station-Id** with the user's address.
 3. **No answer at all?** Look at **Unknown devices** on the RADIUS clients page.
 4. Enroll the pilot users in the portal: an authenticator app and push, on a real phone.
@@ -33,13 +33,28 @@ With the real VPN client, for each kind of phone and computer you have:
 | 8 | Disconnect | end the session; with accounting, it is in the audit log |
 | 9 | `docker compose stop openmfa`, then sign in | **refuse everybody**. Then `docker compose start openmfa`. (In the lab: `docker compose -p openmfa-lab stop openmfa`, and `start`) |
 
-Then look at what arrived:
+Then look at **Admin → VPN pilot**, or on the server:
 
 ```bash
 docker compose exec openmfa python -m app.cli pilot
 ```
 
-It lists for each device which of these steps the audit log has seen in the last 30 days, and whether the device sends the caller's address. In the lab: `./deploy/lab/lab.sh pilot`.
+In the lab: `./deploy/lab/lab.sh pilot`. For each device it shows
+
+- which of these steps the audit log has seen in the last 30 days, and whether the device sends the caller's address
+- **what to change on the device**, if something looks wrong
+- the sign-ins that did not succeed, with the time, how long the device waited, and what the user was shown
+
+| It says | Usual reason |
+|---|---|
+| Passwords cannot be read | The device uses CHAP, MS-CHAPv2 or EAP instead of PAP |
+| The device gives up too early | Its RADIUS timeout is shorter than a push takes. This is the most common one: many devices wait 5 seconds or less |
+| The device repeats requests that are still being answered | The same, seen in FreeRADIUS's log |
+| Nobody gets to enter a code | It cannot show a challenge, see below |
+| Answers do not match a question | Something changes or cuts off the `State` attribute |
+| Slow answers | The directory is slow or cannot be reached |
+
+A problem disappears from the list once a later sign-in shows that it is fixed. The requests are kept for 7 days (`OPENMFA_RADIUS_TRACE_DAYS`, 0 = do not record), without passwords and codes.
 
 ## The device never asks for a code
 
@@ -47,10 +62,9 @@ Some devices cannot show a challenge. Give that RADIUS client a policy with **Ap
 
 ## Write down
 
-- Device model and firmware, VPN client and version
-- Steps that did not do what the table says, with the time, so the audit log and `docker compose logs freeradius` can be matched
-- What the user saw in the prompt: some clients cut it off
-- The output of `pilot` and `check`. Neither contains secrets, but both contain names and addresses
+- VPN client and version
+- What the user saw, if it differs from the message in the report: some clients cut it off
+- The report (**VPN pilot → Download report**) and the output of `check`. Neither contains secrets, but both contain names and addresses
 
 ## Going back
 

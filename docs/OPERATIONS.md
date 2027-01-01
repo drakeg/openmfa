@@ -50,6 +50,7 @@ Import before starting OpenMFA: with an empty database it would offer to create 
 
 ## Alerts and SIEM
 * **Sign-in limits**: an account locks after the policy's lockout threshold, counted over the portal, RADIUS and LDAP together. Attempts that are still being checked count too: under a burst a sign-in waits up to 2 seconds (5 for LDAP) and is then refused with the audit detail `too many sign-ins at once`, which is not a failed attempt. If an API worker is killed in the middle of a sign-in, its slot frees itself after 3 minutes.
+* **RADIUS requests** of the last 7 days are kept for **Admin → VPN pilot**: time, device, username, caller, how long the answer took, and the answer. Never a password or a code. `OPENMFA_RADIUS_TRACE_DAYS` changes the days, 0 = do not record. At most 50,000 are kept.
 * **Limit per RADIUS caller**: 20 wrong passwords or codes in 10 minutes from one caller (`Calling-Station-Id`) of one device, also for usernames that do not exist; `OPENMFA_RADIUS_MAX_FAILURES_PER_CALLER`, 0 = off. Over the limit that caller is refused, even with the right password, with the audit detail `too many failed sign-ins from this caller`. Refused attempts do not extend it. Sign-ins to locked accounts, push requests that were not approved and directory outages do not count.
   * People behind one address (an office, a hotel) share the limit. Raise it if that is a problem.
   * A device that sends no caller, or its own address, is not limited, because that would shut out everybody at once. The go-live check says so.
